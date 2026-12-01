@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Read-only trilingual parity probe for the root README set.
+"""Read-only trilingual parity probe for the user-facing README set.
 
 Compares section headings, prose-line counts, relative links, command blocks,
-code identifiers and numbers across README.md, README.zh-TW.md and README.en.md.
+code identifiers and numbers across README.md and the two docs/ editions.
+Run only on a GitHub-hosted runner under the repository execution policy.
 It never writes to the repository and never starts a build.
 
 Usage:
@@ -17,7 +18,8 @@ import re
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[4]
-EDITIONS = {"zh-Hans": "README.md", "zh-Hant": "README.zh-TW.md", "en": "README.en.md"}
+EDITIONS = {"zh-Hans": "docs/README.zh-CN.md",
+            "zh-Hant": "docs/README.zh-TW.md", "en": "README.md"}
 LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
 IDENT_RE = re.compile(r"(?<!`)`([^`\n]+)`(?!`)")
 NUM_RE = re.compile(r"\b\d+\b")
@@ -67,8 +69,23 @@ def main() -> int:
     link_sets = {}
     for lang, text in texts.items():
         links = sorted(set(LINK_RE.findall(text)))
-        link_sets[lang] = links
-        missing = [t for t in links if not t.startswith("http") and not (ROOT / t).exists()]
+        document_dir = (ROOT / EDITIONS[lang]).parent
+        edition_paths = {(ROOT / name).resolve() for name in EDITIONS.values()}
+        normalized = []
+        missing = []
+        for target in links:
+            if target.startswith(("http://", "https://")):
+                normalized.append(target)
+                continue
+            path_text, _, fragment = target.partition("#")
+            path = (document_dir / path_text).resolve() if path_text else (ROOT / EDITIONS[lang]).resolve()
+            if not path.exists():
+                missing.append(target)
+            # The active edition is plain text in the language switch.
+            if path not in edition_paths:
+                normalized.append(str(path) + ("#" + fragment if fragment else ""))
+        link_sets[lang] = sorted(set(normalized))
+        failures += len(missing)
         print(f"  {lang:8} {links} missing={missing}")
     if len({tuple(v) for v in link_sets.values()}) > 1:
         failures += 1
