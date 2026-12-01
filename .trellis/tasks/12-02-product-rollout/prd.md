@@ -42,7 +42,7 @@ developer guide, with one commit per document. This extends the existing task.
   facts, order, language links, UI product title and 40-100-line limit. Describe
   only main's existing user features. Preserve displaced technical information
   in docs/development.md and update live references to the moved editions.
-- Apply the ASD-STE100 skill's Chinese-顺 guidance. Add both Chinese README
+- Apply the ASD-STE100 skill's 中文-顺 guidance. Add both Chinese README
   paths to hosted prose lint while retaining the native build guide check.
 
 ## Acceptance

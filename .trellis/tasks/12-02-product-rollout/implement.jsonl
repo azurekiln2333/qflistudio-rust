@@ -2,3 +2,4 @@
 {"file":".trellis/spec/backend/github-app-builds.md","reason":"Build, artifact, signing and exact input contracts"}
 {"file":".trellis/spec/backend/github-native-builds.md","reason":"Producer identity and native workflow requirements"}
 {"file":".trellis/spec/frontend/index.md","reason":"Rust UI scope and shared core boundary"}
+{"file":".trellis/spec/guides/readme-language.md","reason":"User-facing English and Chinese editions with preserved developer documentation"}

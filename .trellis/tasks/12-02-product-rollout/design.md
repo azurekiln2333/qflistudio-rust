@@ -54,7 +54,7 @@ at a stable reviewed source before merge.
 Use the UI's product label, main's source-backed capabilities, matching
 sections and exact relative language links. Move technical material into
 docs/development.md with links to existing specs. The Chinese editions use
-the approved skill's Chinese-顺 mode. Preserve the original editions in Git
+the approved skill's 中文-顺 mode. Preserve the original editions in Git
 history and preserve displaced information in the developer guide. Update
 live references while retaining dated historical evidence as history.
 
