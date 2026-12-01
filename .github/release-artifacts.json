@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "branch": "main",
+  "android": {
+    "workflow": "app-installers.yml",
+    "artifact": "app-installer-android-arm64-x64",
+    "files": ["packages/*.apk"],
+    "applicationId": "com.azurekiln.qfli.rustcore"
+  },
+  "ohos": {
+    "workflow": "app-installers.yml",
+    "artifact": "app-installer-ohos-arm64",
+    "bundleName": "com.azurekiln.qfli.rust",
+    "hap": ["packages/*.hap"],
+    "app": ["packages/*.app"]
+  }
+}

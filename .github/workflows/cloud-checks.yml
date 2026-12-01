@@ -190,6 +190,11 @@ jobs:
               workflow = yaml.load(Path(name).read_text(), Loader=yaml.BaseLoader)
               if not isinstance(workflow, dict) or not isinstance(workflow.get('jobs'), dict):
                   raise SystemExit(f'Invalid workflow structure: {name}')
+              triggers = workflow.get('on', {})
+              if not isinstance(triggers, dict) or 'pull_request' not in triggers:
+                  raise SystemExit(f'Build/check workflow has no pull_request trigger: {name}')
+              if 'pull_request_target' in triggers:
+                  raise SystemExit(f'Build/check workflow must not use a privileged PR trigger: {name}')
               for job in workflow['jobs'].values():
                   uses = [job['uses']] if 'uses' in job else []
                   uses += [step['uses'] for step in job.get('steps', []) if 'uses' in step]
@@ -207,6 +212,64 @@ jobs:
               if action.get('runs', {}).get('using') != 'node24':
                   raise SystemExit(f'Action does not declare Node 24: {reference}')
               print(f'Verified {reference}: node24')
+          PY
+      - name: Verify central release routing against installer sources
+        run: |
+          python - <<'PY'
+          import fnmatch, json, re, sys
+          from pathlib import Path
+          import yaml
+          sys.path.insert(0, 'tool/ci')
+          from ci_support import PACKAGE_NAMES, TARGETS
+
+          def require(condition, message):
+              if not condition:
+                  raise SystemExit(message)
+
+          routing = json.loads(Path('.github/release-artifacts.json').read_text(encoding='utf-8'))
+          require(set(routing) == {'schema', 'branch', 'android', 'ohos'}
+                  and type(routing['schema']) is int and routing['schema'] == 1
+                  and routing['branch'] == 'main', 'Release routing must use schema 1 and main')
+          android = Path('android/app/build.gradle.kts').read_text(encoding='utf-8')
+          android_id = re.search(r'\bapplicationId\s*=\s*"([^"]+)"', android)
+          require(android_id is not None, 'Android source must declare its release applicationId')
+          ohos_id = json.loads(Path('ohos/AppScope/app.json5').read_text(encoding='utf-8'))['app']['bundleName']
+          workflow = yaml.load(Path('.github/workflows/app-installers.yml').read_text(encoding='utf-8'),
+                               Loader=yaml.BaseLoader)
+          application = workflow['jobs']['application']
+          matrix = application['strategy']['matrix']['include']
+          uploads = [step for step in application['steps']
+                     if step.get('uses', '').startswith('actions/upload-artifact@')]
+          artifact_template = 'app-installer-$' + '{{ matrix.platform }}-$' + '{{ matrix.arch }}'
+          artifact_path = 'qflistudio-rust/build/app-artifacts/' + artifact_template + '/'
+          require(any(step['with'].get('name') == artifact_template
+                      and step['with'].get('path') == artifact_path
+                      and step['with'].get('if-no-files-found') == 'error'
+                      for step in uploads), 'Installer artifact upload layout differs from release routing')
+          targets = (
+              ('android', 'arm64-x64', 'applicationId', android_id.group(1), {'files': 'apk'}),
+              ('ohos', 'arm64', 'bundleName', ohos_id, {'hap': 'hap', 'app': 'app'}),
+          )
+          for platform, arch, id_key, app_id, patterns in targets:
+              entry = routing[platform]
+              require(set(entry) == {'workflow', 'artifact', id_key, *patterns},
+                      f'Unexpected release routing fields for {platform}')
+              require(entry['workflow'] == 'app-installers.yml'
+                      and entry['artifact'] == f'app-installer-{platform}-{arch}'
+                      and entry[id_key] == app_id, f'Release source identity differs for {platform}')
+              require((platform, arch) in TARGETS
+                      and any(row['platform'] == platform and row['arch'] == arch for row in matrix),
+                      f'Release target is absent from installer matrix: {platform}/{arch}')
+              packages = {f'packages/{name}' for name in PACKAGE_NAMES[platform, arch]}
+              selected = set()
+              for field, extension in patterns.items():
+                  require(entry[field] == [f'packages/*.{extension}'],
+                          f'Release pattern must select the uploaded {extension} files')
+                  matches = {name for name in packages if fnmatch.fnmatchcase(name, entry[field][0])}
+                  require(bool(matches), f'Release routing has no {extension} package')
+                  selected.update(matches)
+              require(selected == packages, f'Release routing omits installer packages for {platform}')
+          print('Schema-1 release routing matches source IDs, installer targets, uploads and package names.')
           PY
       - name: Check workflow expressions with pinned actionlint
         run: |
@@ -253,7 +316,7 @@ jobs:
           for name in visible:
               if name not in tracked or not Path(name).is_file():
                   raise SystemExit(f'Portable source is absent from commit: {name}')
-          suffixes = {'.apk', '.aab', '.hap', '.hsp', '.ipa', '.dmg', '.deb', '.rpm',
+          suffixes = {'.apk', '.aab', '.hap', '.app', '.hsp', '.ipa', '.dmg', '.deb', '.rpm',
                       '.dll', '.so', '.exe', '.rlib', '.rmeta', '.vhd', '.vhdx',
                       '.jks', '.keystore', '.p12', '.pfx', '.pem', '.key',
                       '.mobileprovision', '.provisionprofile', '.pyc'}
