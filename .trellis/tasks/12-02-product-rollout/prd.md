@@ -8,6 +8,8 @@ including revisions 2000f8b, f40393c and b0cd70c. The user explicitly approved
 creating this task, implementation, commits, pushes, PRs and branch closeout.
 Deliver reproducible unsigned application artifacts for central signing and
 portable collaboration rules for this Rust repository.
+The same user approved section 5: three equivalent user-facing READMEs and a
+developer guide, with one commit per document. This extends the existing task.
 
 ## Requirements
 
@@ -35,6 +37,13 @@ portable collaboration rules for this Rust repository.
   Approved temporary worktrees are detached and moved with git worktree move
   into E:/MyNewProjects/Temp/ARecyclerBin; never delete files. Worktrees outside
   the Temp root are reported and preserved.
+- Rewrite README.md in English, docs/README.zh-CN.md in Simplified Chinese
+  and docs/README.zh-TW.md in Taiwan Traditional Chinese. Match section 5's
+  facts, order, language links, UI product title and 40-100-line limit. Describe
+  only main's existing user features. Preserve displaced technical information
+  in docs/development.md and update live references to the moved editions.
+- Apply the ASD-STE100 skill's Chinese-顺 guidance. Add both Chinese README
+  paths to hosted prose lint while retaining the native build guide check.
 
 ## Acceptance
 
@@ -46,9 +55,14 @@ portable collaboration rules for this Rust repository.
   gh pr list is empty, and worktree/archive dispositions are recorded.
 - Report final SHA, run IDs, job conclusions and artifact names in this task
   and the current pane. Executable validation runs only on GitHub-hosted runners.
+- Report the three README paths and their individual commit SHAs. Review
+  equivalent facts, source-backed title/features, links and developer-note
+  preservation before accepting hosted checks.
 
 ## Boundaries
 
 Do not change sibling repositories, core pins, SDK recipes, native ABI policy,
 production signing or device acceptance. Preserve icon/QFLIRustCore.png.
 The prior migration and retirement evidence remain historical records.
+The separately approved cross-app-toolchains task follows this rollout.
+Implementation waits for next coordinator w6D:p1's explicit contract freeze.
