@@ -16,6 +16,13 @@ has its own [core/SDK, byte-provenance and packaging contract](./github-app-buil
 Actual application validation remains pending.
 `main` is the repository's sole development and GitHub default branch.
 Push builds target `main`; manual dispatch includes optional macOS builds.
+Ordinary `pull_request` targeting main runs the full shared guest and five
+mobile builds, without PR path filtering. Both producer checkouts disable
+persisted credentials and assert HEAD equals GITHUB_SHA. Keep the default PR
+merge checkout. REST run.head_sha identifies the PR branch head and is not the
+actual merge checkout stamped in ci-build.json. Consumers verify merge parents
+and exact input objects under the application CI contract; mutable associated
+PR projections are not historical checkout receipts.
 Before removing merged branches, prove every local and remote tip is an
 ancestor of the pushed `main`, then change the default branch before deletion.
 
@@ -77,8 +84,10 @@ under `-GuestSysroot`. Linux uses local paths and native LLVM executables.
   selected manifest's asset files, ABI headers, and original build records.
 - Runtime packages and diagnostics expire after 14 days. Intermediate guest
   artifacts expire after one day. Never mark failure diagnostics as a runtime.
-- Publish only through the orchestra push gate. Verify that the selected
-  source origin has GitHub-only fetch and push endpoints before submission.
+- Publish product code/workflow changes through a branch and PR under the
+  user's current rollout authorization. Require all PR workflows success
+  before merge and all final main workflows success. Keep origin fetch/push
+  GitHub-only. The earlier orchestra gate belongs to the completed migration.
 
 ## 4. Validation and error matrix
 

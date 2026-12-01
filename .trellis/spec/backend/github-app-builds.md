@@ -14,6 +14,12 @@ Apply to `.github/workflows/app-installers.yml`, `app-quality.yml` and
 checkout, SDK inputs, runtime restoration, packaging or report publication require
 these contracts and their failure regressions to remain aligned.
 
+All build/check workflows run on ordinary `pull_request` targeting main.
+Code/workflow changes publish on a branch and merge only after every PR
+workflow succeeds. Final main workflows must also succeed. Product rollout
+uses the user's branch/PR authorization; historical migration push-gate
+paragraphs describe that earlier handover rather than this publication path.
+
 Installer targets are Android `arm64-x64`, iOS `arm64`, OHOS `arm64`, Linux
 `x64`, Windows `x64`, and macOS `arm64`/`x64`. Android produces two APKs, not
 three-ABI coverage. Android armv7 remains pending across compiler/backend, ELF32,
@@ -204,12 +210,35 @@ acceptance. Helper source review alone cannot establish that acceptance.
 
 ### Runtime selection and producer-byte provenance
 
-`GH_TOKEN` is needed only for runtime metadata. Optional `RUNTIME_RUN_ID` or
-`--run-id` selects a positive run ID. Otherwise search compatible successful
-runs, not an arbitrary latest artifact. Require a completed successful run from
-this repository and head repository, workflow `native-runtime.yml`, branch
-`main`, event `push` or `workflow_dispatch`. Compare exact Git object identities
-for `native`, `scripts` and `.github/workflows/native-runtime.yml` to app inputs.
+`GH_TOKEN` is needed only for runtime metadata selection. Optional
+`RUNTIME_RUN_ID` or `--run-id` selects a positive run ID. Installer and quality
+share the same selector. A main consumer accepts a completed successful run
+from this repository and head repository, workflow `native-runtime.yml`,
+branch `main`, event `push` or `workflow_dispatch`. It may reuse an older main
+producer only when the exact input objects agree.
+
+A PR consumer parses bounded `GITHUB_EVENT_PATH` data and requires the same
+head/base repository, PR number, head ref and main base. `GITHUB_REF` must be
+`refs/pull/<number>/merge`. During selection, the immutable Git commit API must
+prove that `GITHUB_SHA` has ordered parents `[event base SHA, event head SHA]`.
+The producer event is ordinary `pull_request` with exactly that event head in
+REST `run.head_sha`. PR projections must agree, but they are mutable and cannot
+prove an earlier run's source. Bind `selection.sourceCommit` to the verified
+merge `GITHUB_SHA`, never to the REST head SHA. Do not reuse artifacts across
+changed PR heads or assign an old payload to a new merge commit.
+
+Compare exact Git object identities for `native`, `scripts` and
+`.github/workflows/native-runtime.yml` to app inputs. Use a bounded 120-minute
+hosted wait with 30-second polling for the required producer. A matching
+completed failed/cancelled/timed-out producer fails selection. Record rejected
+candidates and timeout details; no unexecuted result becomes a successful skip.
+Installer timeout is 240 minutes; quality timeout is 210 minutes.
+
+Before installation and subsequent quality checks, reparse the current event
+and compare the persisted source binding and merge SHA without a network
+request. These stages receive no `GH_TOKEN`. Preserve the selected payload's
+source/run/attempt verification after download. Do not pass read tokens to
+build, analysis or test subprocesses.
 Require exactly one unexpired, nonempty artifact per required target, at most
 4 GiB each. Record run/attempt/source SHA, artifact IDs, digest and expiry.
 
@@ -246,7 +275,12 @@ Clear `app.signingConfigs`, remove product `signingConfig` and
 CLI spelling or environment flag alone is not this typed Hvigor contract.
 Build with `flutter build hap --release --target lib/main.dart
 --no-codesign --target-platform ohos-arm64`. Restore both original files byte
-for byte in `finally`, including on failure. Record unsigned state and never
+for byte in `finally`, including on failure. Before leaving that same typed
+no-sign context, invoke the pinned SDK's absolute `hvigorw` with
+`--mode project -p product=default -p buildMode=release assembleApp --no-daemon`.
+Retain the actual generated HAP and APP with source/core/SDK/runtime provenance
+and individual size/hash records. Never rename a HAP or arbitrary ZIP to APP.
+Record unsigned state and never
 include signing credentials. OHOS API26 SDK source is a checksummed third-party
 repackaged mirror, not proof of official producer provenance.
 
@@ -273,7 +307,7 @@ verification may produce `status=success`; Android coverage still remains
 | --- | --- | --- |
 | Android arm64/x64 | Two single-ABI APKs; Flutter/runtime bytes, ID, zipalign 16 KiB and debug certificate | Testing debug key, not store release |
 | iOS arm64 | IPA Payload layout, device architecture, Flutter/framework bytes and code identity; no app profile/signature | Unsigned, not device-ready |
-| OHOS arm64 | One unsigned HAP; source bundle ID, entry module, ABI, Flutter bytes and schema-1 runtime hashes | Unsigned, signature not verified |
+| OHOS arm64 | One unsigned HAP and APP; bundle ID, pack.info, nested HAP equality, entry module, ABI, Flutter bytes and schema-1 runtime hashes | Unsigned, signature not verified |
 | Linux x64 | DEB metadata, hosted install, installed hashes, dependencies and uninstall | Not applicable |
 | Windows x64 | Inno Setup EXE, x64 PE, silent hosted install, hashes and uninstall | Unsigned executable |
 | macOS arm64/x64 | DMG with selected architecture and ad hoc app verification | Ad hoc, not notarized |
@@ -305,7 +339,7 @@ pending. This source change is not an executed application-helper pass.
 
 Intermediates are separate `app-intermediates-<platform>-<arch>` artifacts under
 `build/app-intermediates/<platform>-<arch>/`, retained one day. Archive the exact
-Flutter inputs consumed by packaging: split APKs, unsigned HAP, Runner.app,
+Flutter inputs consumed by packaging: split APKs, unsigned HAP and APP, Runner.app,
 Linux bundle, Windows Release bundle or macOS app. Retain actual bytes in
 `flutter-packaging-inputs.tar.gz`, not only an inventory. `selection.json`
 records per-file size/hash, directory/link entries, archive hash/size,
@@ -316,6 +350,14 @@ Limit selected/archive bytes to 4 GiB and members to 30,000. Preserve only safe
 relative links within a selected bundle. Reject escapes, junctions, duplicates
 and changes before archiving. Remove partial output on failure. Never upload
 SDK, compiler, Gradle/Hvigor/CMake caches or the whole build root.
+
+`.github/release-artifacts.json` schema 1 selects main's `app-installers.yml`.
+Android `app-installer-android-arm64-x64` uses `packages/*.apk` and application
+ID `com.azurekiln.qfli.rustcore`. OHOS `app-installer-ohos-arm64` uses
+`packages/*.hap` and `packages/*.app`, bundle `com.azurekiln.qfli.rust`.
+The uploader preserves the packages directory. Hosted source policy compares
+the routing against actual app IDs, matrix, uploader and PACKAGE_NAMES.
+Production signing remains in qflistudio-release.
 
 ### Quality-only reports
 
@@ -330,7 +372,8 @@ Remove read tokens from check subprocess environments.
 
 Full root tests include real packaged OHOS manifest and asset assertions.
 Before restoring Dart dependencies, select both `native-runtime-ohos-arm64`
-and `native-runtime-ohos-x64` from one successful same-repository main run.
+and `native-runtime-ohos-x64` from one successful same-repository producer
+accepted by the main or strict same-merge PR contract above.
 Reuse the installer resolver's exact native/scripts/workflow Git-object
 comparison and artifact expiry/size checks. Keep Linux/x64 bootstrap identity;
 asset inputs do not change the quality execution platform.
@@ -448,6 +491,10 @@ root-test execution pass is established.
 | Missing or mismatched immutable migration pin/SDK identity, or stale paths | Fail preflight/bootstrap; quality reports blocked, not skipped success |
 | Root lacks either vendor override, or lock/resolved vendor path differs | Reject bootstrap or preparation; do not silently use registry packages |
 | Fork run, wrong source objects, expired runtime or bad checksum | Reject selection/install with source-bound diagnostics |
+| PR head/base/ref/repository or immutable merge parents differ | Reject before runtime selection or installation |
+| Historical REST PR projection changes | Do not rebind an older payload to the current merge |
+| Exact producer fails or bounded wait expires | Fail with diagnostics; no placeholder success |
+| OHOS APP omits pack.info or its nested HAP differs | Reject both-package publication |
 | Producer hashes disagree, JNI-only corruption or extra payload | Reject before Flutter embedding |
 | OHOS typed properties malformed or build fails | Fail and restore both original config byte sequences |
 | iOS custom interpreter supplied as an empty, relative, missing or nonexecutable path | Fail the embed phase without trying a PATH fallback |
