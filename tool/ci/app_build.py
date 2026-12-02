@@ -528,7 +528,6 @@ def select_runtime_source(repository, expected_inputs, required, explicit, rejec
                 write_json(rejection_path, failures)
                 return selection
         if not matched:
-        if not matched:
             note(None, "No matching exact-input runtime producer is available", "missing")
         remaining = deadline - time.monotonic()
         if remaining <= 0:
