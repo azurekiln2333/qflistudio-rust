@@ -95,7 +95,8 @@ jobs:
               required = {'tool/ci/ci_support.py', 'tool/ci/app_build.py',
                           'tool/ci/package_installer.py',
                           'tool/ci/test_app_build.py',
-                          'tool/ci/test_package_installer.py'}
+                          'tool/ci/test_package_installer.py',
+                          'tool/ci/test_runtime_source.py'}
               missing = sorted(name for name in required
                                if name not in tracked or not Path(name).is_file())
               if missing:
@@ -332,10 +333,11 @@ jobs:
               raise SystemExit('Portable config must disable helper auto-commits')
           print('Portable source is committed; runtime/generated/private paths remain excluded')
           PY
-      - name: Check controlled Chinese tooling and native-build guidance
+      - name: Check controlled Chinese tooling, README parity, and native-build guidance
         run: |
           python scripts/ste-lint-zh.py --selftest
-          python scripts/ste-lint-zh.py docs/native-github-build.zh-CN.md
+          python scripts/ste-lint-zh.py docs/native-github-build.zh-CN.md docs/README.zh-CN.md docs/README.zh-TW.md
+          python .trellis/tasks/10-22-offline-ide-completeness/research/readme-parity-probe.py
       - name: Record independent-check boundary
         if: always()
         run: |
