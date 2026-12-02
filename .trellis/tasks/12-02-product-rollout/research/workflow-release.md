@@ -199,3 +199,93 @@ neither new README translation exists yet. Wait for reviewed
 `docs/README.zh-CN.md` and `docs/README.zh-TW.md` plus coordinator approval before
 adding both to the lint command. Preserve the native guide and do not lint the
 English `README.md` as Chinese. README work is delegated separately.
+
+## Recovery CI triage — 2026-12-02 01:49 UTC
+
+P3 is the sole CI watcher. PR #1 still points to
+`374cf8fc03c853e0b178e7727167d1f44df4aabe`; the strict same-merge resolver is
+not committed at this revision. The following are hosted observations, not
+validation of P2/P5's in-progress source. No workflow was rerun or cancelled.
+No artifact was downloaded, and no local executable validation or Git mutation
+was performed.
+
+| Workflow / run | Observed result | Job evidence |
+| --- | --- | --- |
+| Cloud checks `46787219218` | Success | Source policy `143140184767`; Windows `143140184450`, macOS `143140184610`, Linux `143140184668` all success |
+| Application quality `46787218952` | Failure | Helper `143140183917` success; core-bound job `143140184152` failed |
+| App installers `46787218965` | Failure | All three orchestration jobs and all four desktop installer jobs success; three mobile jobs failed at runtime selection |
+| Native runtime `46787218982` | In progress | Guest `143140185055` success; five target jobs in progress at inspection |
+
+Quality's first failure is core-bound job `143140184152`, step 11,
+`Select exact-input OHOS assets for packaged-manifest tests`, at
+`2026-12-02T01:28:13Z`:
+
+```text
+RuntimeError: No unexpired exact-input OHOS asset archives for both root-test targets
+```
+
+Steps 15, 16 and 17 then reject the missing preparation with
+`Quality prepare did not complete; no check may pass`. Step 18 rejects the
+incomplete job with `Quality job did not complete all required stages`.
+These are fail-closed cascades, not independent Dart formatting, analysis or
+root-test failures. Those actual application checks did not run.
+
+All three mobile installer failures occur at step 15,
+`Resolve compatible native runtime`, before archive installation, Flutter
+setup, application build or package verification:
+
+| Target | Job ID | Error time (UTC) |
+| --- | --- | --- |
+| Android arm64/x64 | `143140777110` | `2026-12-02T01:35:46Z` |
+| OHOS arm64 | `143140777113` | `2026-12-02T01:30:32Z` |
+| iOS arm64 | `143140777119` | `2026-12-02T01:29:57Z` |
+
+Each reports the same exception:
+
+```text
+RuntimeError: No unexpired source-compatible native runtime. Dispatch Native runtime for these inputs first
+```
+
+`gh run view --log-failed` confirms these errors after the installer run
+completed. Its combined output labels the steps `UNKNOWN STEP`; the exact
+step numbers/names above come from that run's job/step metadata. Before run
+completion, the finished-job log API also confirmed each exception. Only
+bounded log text and metadata were read, never package artifacts.
+
+At immutable revision `374cf8f`, `tool/ci/app_build.py:257` permits only
+main `push`/`workflow_dispatch`; line 290 lists
+`branch=main&status=success&per_page=30`. Quality repeats that main-only query at
+`tool/ci/app_quality.py:750` and calls the same validator. The application
+resolver raises the observed error at line 308; quality raises its corresponding
+error at line 773. Consequently these consumers cannot select the PR producer,
+even after that producer succeeds. The source input comparison correctly
+rejects the former main workflow blob `2b8f84117cdb8128cecf5afa3c8b07bce205fba5`
+against the frozen PR blob `fd600da271c6d6a4df5fc624c67ab040d43b3251`.
+Native and scripts trees remain the frozen identities recorded above.
+
+Desktop installer jobs succeeded through package verification, finalization
+and upload: Linux `143140777179`, Windows `143140777094`, macOS arm64
+`143140777064`, macOS x64 `143140777116`. This is desktop evidence at the
+intermediate revision only. It does not validate new mobile packaging or the
+uncommitted resolver. No independent failure was observed in these completed
+jobs.
+
+Native target jobs still running are OHOS x64 `143142153156`, Android arm64
+`143142153161`, OHOS arm64 `143142153166`, iOS arm64 `143142153240`, and Android
+x64 `143142153244`. Do not substitute the earlier successful producer at
+`6b024ca` for the current strict same-merge requirement. Follow all four
+workflows after the coordinator publishes the reviewed helper implementation.
+Do not rerun before that publication or cancel a producer without coordination.
+
+The README parity probe now resolves current edition paths per document at
+`374cf8f`. Adding its hosted invocation and the two Chinese README lint paths
+still waits for reviewed translations and explicit coordinator approval.
+Keep `docs/native-github-build.zh-CN.md` in the existing lint command.
+
+The Cloud checks workflow already discovers `tool/ci/test_*.py` on all three
+host operating systems. The source-policy helper set now also explicitly
+requires `tool/ci/test_runtime_source.py`, so a missing resolver regression
+cannot silently skip Cloud coverage. This workflow edit is uncommitted and has
+not run in Actions. At edit time the shared worktree did not yet show the P5
+regression file; wait for P5 integration before publishing or expecting this
+source-policy check to pass. No local check was run.
