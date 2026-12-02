@@ -328,3 +328,146 @@ established. Read-only `git status --short` also shows an in-progress
 `tool/ci/app_build.py` change outside watcher ownership. It and the existing
 runtime-source record and icon directory were preserved. The watcher edited
 only this results file and performed no Git writes.
+
+## SHA ef70033ff156c165a02e963eaf084b84ecab4e06 — indentation repair
+
+### Initial checkpoint — 2026-12-02 04:29 UTC
+
+All four PR runs were created at `2026-12-02T04:18:43Z` and identify exact
+API head `ef70033ff156c165a02e963eaf084b84ecab4e06`.
+The Windows and macOS checkout logs show PR merge `3455358` merging this
+head into base main `87179759f7ec9c0dfd958d5d318499d31d5f6f1f`.
+No result from the preceding SHA is substituted for this source.
+
+| Workflow | Run ID | Status / conclusion | Evidence |
+| --- | --- | --- | --- |
+| Cloud checks | 46808938085 | queued / none | Windows and macOS Python contracts success; Ubuntu and policy queued |
+| Application quality | 46808938145 | queued / none | Core-bound job active at exact-input selection; quality helper queued |
+| App installers | 46808938162 | queued / none | Three orchestration jobs queued; seven target jobs not yet created |
+| Native runtime | 46808938151 | pending / none | Zero jobs |
+
+### Helper suites and README lint tracked separately
+
+| Cloud job | Job ID | Hosted native/helper suite | Hosted application helper suite | Job outcome |
+| --- | --- | --- | --- | --- |
+| windows-2022 | 143213944280 | 291 tests, OK, skipped=1 | 209 tests, OK, skipped=1 | success at 04:23:53Z |
+| macos-15-intel | 143213944666 | 291 tests, OK, skipped=3 | 209 tests, OK | success at 04:25:12Z |
+| ubuntu-24.04 | 143213944684 | Not run yet | Not run yet | queued |
+
+The Windows and macOS step 7 application helper suites, including
+`test_runtime_source` regressions, now execute successfully. This confirms
+the previous import blocker is absent in those hosted runs; it does not yet
+establish a full workflow or installer pass.
+
+Source-policy job `143213944937` is queued. Its Chinese README lint/parity
+step has **no result yet**, separate from the two green helper jobs.
+Quality helper job `143213945103` is also queued.
+
+### Quality producer wait, installer targets and native state
+
+Core-bound job `143213944961` passed bootstrap initialization, core identity,
+core checkout and exact pinned Flutter-OH preparation (steps 1–10). Step 11,
+`Select exact-input OHOS assets for packaged-manifest tests`, is in progress.
+No source-selection failure or actual producer-consumption pass is established.
+Dart format, Flutter analysis and the root test suite have not run yet.
+
+Installer orchestration jobs `143213944690` (macOS), `143213945021` (Ubuntu)
+and `143213945088` (Windows) are queued. All seven configured targets remain
+uncreated: android/arm64-x64, ios/arm64, ohos/arm64, linux/x64, windows/x64,
+macos/arm64 and macos/x64. No OHOS HAP/APP build, validation or upload has
+executed at this checkpoint.
+
+Exact-source Native runtime `46808938151` is pending with zero jobs.
+The preceding exact-source native run `46806055813` is now cancelled.
+Older native `46797429444` at head
+`12747aa3b6cef1ba013529991e77eaf937828922` still has iOS ARM64 job
+`143181634288` building at step 8, with the guest data and other four platform
+jobs successful. These older-source results are not acceptance for this SHA.
+
+The initial green helper evidence and four-run identities were delivered to
+`w6C:p1` through Herdr (`type: agent_prompted`). Watcher scope remains CI
+metadata/log reads and this file only: no local validation, build-artifact
+retrieval, workflow rerun/cancel or Git writes.
+
+### Next root failure — README lint, 2026-12-02 04:37 UTC
+
+Cloud checks `46808938085` completed **failure**. Source-policy job
+`143213944937` failed step 11, `Check controlled Chinese tooling, README
+parity, and native-build guidance`, at `2026-12-02T04:37:15.9417447Z`.
+The first root failure at this source is one hard Chinese prose violation:
+
+```text
+docs/README.zh-CN.md:32:4 synonym-rotation: 同义轮换：创建×1、新建×1 混用。定一个名字全篇用它，建议「创建」。 [新建]
+→ docs/README.zh-CN.md: 1 处硬违规（baseline 0）
+```
+
+The log also reports `docs/README.zh-CN.md:46:4 vague-word` for `相关`.
+That finding is advisory, not a second hard failure. Linter self-tests pass.
+`docs/native-github-build.zh-CN.md` and `docs/README.zh-TW.md` each report
+zero hard violations. The combined lint exits 1 after two findings, one hard.
+
+The following README parity probe is printed in the shell command block,
+but it **does not execute**: the preceding lint fails under Bash `-e`.
+There is no parity pass at this SHA. Policy steps 5–10 now pass, including
+Python parsing, shell/PowerShell syntax, workflow/action/runtime checks,
+central release routing, actionlint and source visibility. Step 11 is the
+new blocker, not the prior Python indentation defect.
+
+Read-only root-log evidence:
+
+```text
+gh run view 46808938085 --repo azurekiln2333/qflistudio-rust --job 143213944937 --log-failed
+```
+
+The root location, hard/advisory distinction, skipped parity probe, all seven
+new target IDs and native state were sent promptly to `w6C:p1` through Herdr.
+The send returned `type: agent_prompted`; README repair remains with its owner.
+
+### Helper green boundaries and four-run rollup — 2026-12-02 04:45 UTC
+
+All three Cloud Python jobs are **success**, including both native/helper
+and application helper suites. Ubuntu job `143213944684` completed at
+`04:36:06Z`: native suite ran 291 tests, OK (skipped=3); application suite ran
+209 tests, OK. Windows/macOS results are recorded above. Quality helper job
+`143213945103` completed **success** at `04:34:42Z`.
+
+Two attempts to read that separate quality-helper job's detailed log hit
+`unexpected EOF` and a TLS handshake timeout. Its success is confirmed by
+job metadata; no detailed test count is inferred. A native metadata request
+also hit a TLS handshake timeout; its retry succeeded. These transport
+failures do not establish API rate limiting or a failing CI job.
+
+| Workflow | Run ID | Status / conclusion | Active boundary |
+| --- | --- | --- | --- |
+| Cloud checks | 46808938085 | completed / failure | README.zh-CN.md hard lint violation; three OS helper jobs success |
+| Application quality | 46808938145 | in_progress / none | Core-bound 143213944961 still at exact-input selection step 11; helper success |
+| App installers | 46808938162 | queued / none | All orchestration jobs success; all seven target jobs queued |
+| Native runtime | 46808938151 | pending / none | Zero jobs, reconfirmed by successful retry |
+
+### All seven installer targets — actual job identities
+
+The three orchestration jobs are now **success**:
+Ubuntu `143213945021` at `04:33:46Z`, macOS `143213944690` at `04:34:52Z`,
+and Windows `143213945088` at `04:36:49Z`. Their success allowed the matrix
+to expand. The latest target metadata was read at approximately `04:42 UTC`.
+
+| Installer target | Job ID | Status / conclusion |
+| --- | --- | --- |
+| android/arm64-x64 | 143221291636 | queued / none |
+| ios/arm64 | 143221291610 | queued / none |
+| ohos/arm64 | 143221291589 | queued / none |
+| linux/x64 | 143221291619 | queued / none |
+| windows/x64 | 143221291670 | queued / none |
+| macos/arm64 | 143221291638 | queued / none |
+| macos/x64 | 143221291654 | queued / none |
+
+No target installer build/package result exists yet. OHOS HAP/APP paths,
+`assembleApp`, `pack.info`, nested HAP identity, sizes/hashes, package validation
+and uploads are unexecuted. No signed or device-installation pass is claimed.
+
+Exact-source native `46808938151` remains pending with zero jobs. Older native
+`46797429444` still has iOS ARM64 `143181634288` building at step 8; its other
+five jobs remain successful. That older-source progress does not satisfy the
+current merge's producer selection or native acceptance. The watcher edited
+only this record and performed no local validation, artifact retrieval,
+workflow reruns/cancellations or Git writes.

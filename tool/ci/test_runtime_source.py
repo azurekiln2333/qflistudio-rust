@@ -243,6 +243,23 @@ class RuntimeSourceSelectionTests(unittest.TestCase):
         api.assert_not_called()
         sleep.assert_not_called()
 
+    def test_newer_success_supersedes_older_failed_or_pending_run_in_either_api_order(self):
+        for status, conclusion in (("completed", "failure"), ("in_progress", None)):
+            for newest_first in (False, True):
+                with self.subTest(older_status=status, newest_first=newest_first), \
+                        mock.patch.object(app.time, "sleep", side_effect=AssertionError(
+                            "Newest successful producer must not wait")) as sleep:
+                    older = self.runtime_run(run_id=99, status=status, conclusion=conclusion)
+                    newer = self.runtime_run(run_id=100)
+                    rows = [newer, older] if newest_first else [older, newer]
+                    selection, requests = self.selector(run_rows=rows)
+                    self.assertEqual(selection["runId"], "100")
+                    self.assertEqual(selection["sourceCommit"], self.merge_sha)
+                    self.assertIn(f"/repos/{self.repository}/actions/runs/100/artifacts?per_page=100&page=1",
+                                  requests)
+                    self.assertFalse(any("/actions/runs/99/artifacts?" in path for path in requests))
+                    sleep.assert_not_called()
+
     def test_pending_matching_producer_waits_then_returns_successful_exact_run(self):
         pending = self.runtime_run(status="in_progress", conclusion=None)
         complete = self.runtime_run(status="completed", conclusion="success")

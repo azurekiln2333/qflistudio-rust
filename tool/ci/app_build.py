@@ -478,7 +478,6 @@ def select_runtime_source(repository, expected_inputs, required, explicit, rejec
                             + urllib.parse.urlencode(query))
             candidates = data.get("workflow_runs", [])
             require(isinstance(candidates, list) and len(candidates) <= 100, "Runtime run list exceeds metadata bound")
-        matched = False
         compatible = []
         for candidate in candidates:
             run_id = candidate.get("id") if isinstance(candidate, dict) else None
@@ -494,41 +493,32 @@ def select_runtime_source(repository, expected_inputs, required, explicit, rejec
                 if explicit:
                     raise
                 continue
-            matched = True
             compatible.append(candidate)
-        compatible.sort(key=lambda row: int(row["id"]), reverse=True)
-        failed = [row for row in compatible
-                  if row.get("status") == "completed" and row.get("conclusion") != "success"]
-        if failed:
-            candidate = failed[0]
-            reason = "Matching runtime producer completed with " + str(candidate.get("conclusion"))
-            note(candidate["id"], reason, "failed")
-            raise RuntimeError(reason)
-        pending = [row for row in compatible
-                   if row.get("status") in ("queued", "in_progress", "waiting", "pending", "requested")]
-        if pending:
-            candidate = pending[0]
-            note(candidate["id"], "Matching runtime producer is " + candidate["status"], "waiting")
-            # Never fall back to an older completed run while any exact-input
-            # producer for this PR head is still pending.
+        if not compatible:
+            note(None, "No matching exact-input runtime producer is available", "missing")
         else:
-            for candidate in compatible:
-                if candidate.get("status") != "completed":
-                    note(candidate.get("id"), "Runtime producer status is invalid")
-                    if explicit:
-                        raise RuntimeError("Explicit runtime producer status is invalid")
-                    continue
+            candidate = max(compatible, key=lambda row: int(row["id"]))
+            run_id, status = candidate["id"], candidate.get("status")
+            if status == "completed":
+                if candidate.get("conclusion") != "success":
+                    reason = "Matching runtime producer completed with " + str(candidate.get("conclusion"))
+                    note(run_id, reason, "failed")
+                    raise RuntimeError(reason)
                 try:
                     selection = validate_runtime_run(candidate, repository, expected_inputs, required, context)
                 except RuntimeError as error:
-                    note(candidate.get("id"), error)
+                    note(run_id, error)
                     if explicit:
                         raise
-                    continue
-                write_json(rejection_path, failures)
-                return selection
-        if not matched:
-            note(None, "No matching exact-input runtime producer is available", "missing")
+                else:
+                    write_json(rejection_path, failures)
+                    return selection
+            elif status in ("queued", "in_progress", "waiting", "pending", "requested"):
+                note(run_id, "Matching runtime producer is " + status, "waiting")
+            else:
+                note(run_id, "Runtime producer status is invalid")
+                if explicit:
+                    raise RuntimeError("Explicit runtime producer status is invalid")
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             note(explicit or None, "Timed out after 120 minutes waiting for matching runtime producer", "timeout")

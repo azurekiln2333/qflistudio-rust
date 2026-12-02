@@ -229,8 +229,10 @@ changed PR heads or assign an old payload to a new merge commit.
 
 Compare exact Git object identities for `native`, `scripts` and
 `.github/workflows/native-runtime.yml` to app inputs. Use a bounded 120-minute
-hosted wait with 30-second polling for the required producer. A matching
-completed failed/cancelled/timed-out producer fails selection. Record rejected
+hosted wait with 30-second polling for the required producer. Among matching
+runs, the highest numeric run ID determines the result. Wait for that run if
+it is pending. Fail if it failed, was cancelled or timed out. A newer success
+supersedes an older failure and must pass artifact validation. Record rejected
 candidates and timeout details; no unexecuted result becomes a successful skip.
 Installer timeout is 240 minutes; quality timeout is 210 minutes.
 
