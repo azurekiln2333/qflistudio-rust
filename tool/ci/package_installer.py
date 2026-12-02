@@ -39,6 +39,9 @@ ARMV7_BLOCKER = (
 )
 ANDROID_ABIS = {"arm64": "arm64-v8a", "x64": "x86_64"}
 DEB_NAME = "qfli-rust-core"
+MAX_OHOS_PACKAGE_BYTES = 4 * 1024**3
+MAX_OHOS_ARCHIVE_MEMBERS = 30000
+MAX_OHOS_METADATA_BYTES = 1024**2
 
 
 def require(condition, message):
@@ -347,28 +350,58 @@ def package_ios(root, stage, reports, arch):
              "nativeOutputHashes": final_hashes, "installVerified": False})]
 
 
-def ohos_bundle_id(root):
+def ohos_app_identity(root):
     # The checked-in file is strict JSON despite its .json5 suffix. Fail rather
     # than guess if the source contract changes to general JSON5.
     profile = read_json(Path(root) / "ohos/AppScope/app.json5")
-    identity = profile.get("app", {}).get("bundleName")
+    app = profile.get("app", {})
+    require(isinstance(app, dict), "OHOS AppScope application metadata is malformed")
+    identity = app.get("bundleName")
+    version_code, version_name = app.get("versionCode"), app.get("versionName")
     require(isinstance(identity, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+", identity),
             "OHOS source bundleName is missing or malformed")
-    return identity
+    require(type(version_code) is int and version_code > 0
+            and isinstance(version_name, str) and version_name,
+            "OHOS source AppScope version code/name is missing or malformed")
+    return {"bundleName": identity, "versionCode": version_code, "versionName": version_name}
 
 
-def package_ohos(root, stage, reports, arch):
+def ohos_bundle_id(root):
+    return ohos_app_identity(root)["bundleName"]
+
+
+def ohos_archive_index(bundle):
+    infos = bundle.infolist()
+    require(len(infos) <= MAX_OHOS_ARCHIVE_MEMBERS, "OHOS package member count exceeds its bound")
+    require(sum(info.file_size for info in infos if not info.is_dir()) <= MAX_OHOS_PACKAGE_BYTES,
+            "OHOS package expanded bytes exceed their bound")
+    return archive_index(bundle)
+
+
+def ohos_archive_json(bundle, entries, name):
+    require(name in entries and not entries[name].is_dir()
+            and entries[name].file_size <= MAX_OHOS_METADATA_BYTES,
+            f"OHOS package metadata is missing or exceeds its bound: {name}")
+    payload = json.loads(archive_file(bundle, entries, name))
+    require(isinstance(payload, dict), f"OHOS package metadata must be a JSON object: {name}")
+    return payload
+
+
+def verify_ohos_hap(path, root, reports, arch):
     require(arch == "arm64", "The HAP module excludes x86_64; only arm64 is supported")
-    candidates = sorted((root / "ohos/entry/build/default/outputs/default").glob("*-unsigned.hap"))
-    require(len(candidates) == 1, "Expected exactly one unsigned Flutter HAP")
-    destination = stage / PACKAGE_NAMES[("ohos", arch)][0]
-    shutil.copy2(candidates[0], destination)
-    with zipfile.ZipFile(destination) as bundle:
-        entries = archive_index(bundle)
-        module = json.loads(archive_file(bundle, entries, "module.json"))
-        require(module.get("app", {}).get("bundleName") == ohos_bundle_id(root),
-                "HAP application identifier differs from ohos/AppScope/app.json5")
-        require(module.get("module", {}).get("type") == "entry", "HAP entry module is missing")
+    source_app = ohos_app_identity(root)
+    with zipfile.ZipFile(path) as bundle:
+        entries = ohos_archive_index(bundle)
+        module = ohos_archive_json(bundle, entries, "module.json")
+        app = module.get("app", {})
+        require(isinstance(app, dict) and app.get("bundleName") == source_app["bundleName"]
+                and type(app.get("versionCode")) is int
+                and app.get("versionCode") == source_app["versionCode"]
+                and app.get("versionName") == source_app["versionName"],
+                "HAP application identity/version differs from ohos/AppScope/app.json5")
+        module_info = module.get("module", {})
+        require(isinstance(module_info, dict) and module_info.get("name") == "entry" and module_info.get("type") == "entry",
+                "HAP module name/type must match the entry module")
         observed = {name.split("/")[1] for name in entries if name.startswith("libs/")
                     and not entries[name].is_dir()}
         require(observed == {"arm64-v8a"}, f"Unexpected HAP ABI set: {sorted(observed)}")
@@ -376,12 +409,115 @@ def package_ohos(root, stage, reports, arch):
             archive_file(bundle, entries, "libs/arm64-v8a/" + library)
         final_hashes = verify_runtime_members(bundle, entries, root, "ohos", arch,
                      "resources/rawfile/flutter_assets/", "libs/arm64-v8a/")
-    # HAP signing uses an out-of-ZIP signing block. The build contract supplies
-    # only the -unsigned.hap product; do not infer device readiness from ZIP checks.
-    return [(destination, "hap", {"validation": ["unsigned-build-product", "bundle-id",
-             "arm64-only", "flutter-payload", "ohos-schema1-runtime-and-hashes"],
-             "nativeOutputHashes": final_hashes, "installVerified": False,
-             "signatureVerified": False, "bundleIdentifier": ohos_bundle_id(root)})]
+    return final_hashes
+
+
+def validate_ohos_pack_info(pack_info, module_info, source_app, nested_name):
+    summary = pack_info.get("summary")
+    require(isinstance(summary, dict), "OHOS APP pack.info summary is missing")
+    summary_app = summary.get("app")
+    require(isinstance(summary_app, dict)
+            and summary_app.get("bundleName") == source_app["bundleName"],
+            "OHOS APP pack.info bundleName differs from AppScope")
+    version = summary_app.get("version")
+    require(isinstance(version, dict) and type(version.get("code")) is int
+            and version.get("code") == source_app["versionCode"]
+            and version.get("name") == source_app["versionName"],
+            "OHOS APP pack.info version differs from AppScope")
+
+    require(isinstance(module_info, dict), "Nested HAP module metadata is missing")
+    module_type, module_name = module_info.get("type"), module_info.get("name")
+    modules = summary.get("modules")
+    require(module_type == "entry" and module_name == "entry" and isinstance(modules, list) and len(modules) == 1,
+            "OHOS APP pack.info modules must identify the single HAP entry module")
+    distro = modules[0].get("distro") if isinstance(modules[0], dict) else None
+    require(isinstance(distro, dict) and distro.get("moduleType") == module_type
+            and distro.get("moduleName") == module_name,
+            "OHOS APP pack.info module distro differs from the nested HAP")
+
+    require(PurePosixPath(nested_name).name == nested_name and nested_name.endswith(".hap"),
+            "OHOS APP nested HAP filename must be a root-level HAP basename")
+    package_name = nested_name[:-len(".hap")]
+    if package_name.endswith("-unsigned"):
+        package_name = package_name[:-len("-unsigned")]
+    packages = pack_info.get("packages")
+    require(package_name and isinstance(packages, list) and len(packages) == 1
+            and isinstance(packages[0], dict) and packages[0].get("name") == package_name
+            and packages[0].get("moduleType") == module_type,
+            "OHOS APP pack.info package name/type differs from its nested HAP filename and module")
+    return {"source": "APP!/pack.info", "schema": "openharmony-pack-info-summary-v1",
+            "schemaSource": "openharmony/developtools_packing_tool@b2aa3f6abcdb0f2d3a63f5220019465e412fe22a",
+            "schemaFile": "packing_tool/frameworks/test/unittest/app_packager_test/app_packager_file/pack.info",
+            "nestedHapFilename": nested_name,
+            "hapModule": {"name": module_name, "type": module_type},
+            "summary": {"app": {"bundleName": summary_app["bundleName"], "version": version},
+                        "modules": [{"distro": {"moduleType": distro["moduleType"],
+                                                   "moduleName": distro["moduleName"]}}]},
+            "packages": [{"name": packages[0]["name"], "moduleType": packages[0]["moduleType"]}]}
+
+
+def verify_ohos_pair(hap_path, app_path, root, reports, arch):
+    hap_hashes = verify_ohos_hap(hap_path, root, reports, arch)
+    hap_size, hap_sha256 = Path(hap_path).stat().st_size, sha256(hap_path)
+    source_app = ohos_app_identity(root)
+    with zipfile.ZipFile(hap_path) as hap_bundle:
+        hap_entries = ohos_archive_index(hap_bundle)
+        hap_module = ohos_archive_json(hap_bundle, hap_entries, "module.json").get("module", {})
+    with zipfile.ZipFile(app_path) as bundle:
+        entries = ohos_archive_index(bundle)
+        pack_info = ohos_archive_json(bundle, entries, "pack.info")
+        nested_names = [name for name, entry in entries.items()
+                        if name.lower().endswith(".hap") and not entry.is_dir()]
+        require(len(nested_names) == 1, "OHOS APP must contain exactly one nested HAP")
+        nested_name = nested_names[0]
+        pack_info_evidence = validate_ohos_pack_info(pack_info, hap_module, source_app, nested_name)
+        nested_entry = entries[nested_name]
+        require(nested_entry.file_size == hap_size,
+                "OHOS APP nested HAP size differs from the separately recorded HAP")
+        nested_sha256 = member_hash(bundle, entries, nested_name)
+        require(nested_sha256 == hap_sha256,
+                "OHOS APP nested HAP differs from the separately published HAP")
+    return {"nativeOutputHashes": hap_hashes, "packInfoSchemaEvidence": pack_info_evidence,
+            "embeddedHap": {"file": nested_name, "size": hap_size, "sha256": nested_sha256},
+            "sourceApp": source_app}
+
+
+def package_ohos(root, stage, reports, arch):
+    require(arch == "arm64", "The HAP module excludes x86_64; only arm64 is supported")
+    import app_build
+    reports = Path(reports)
+    manifest = read_json(reports.parent / "manifest.json")
+    products = app_build.verified_ohos_products(root, reports, manifest)
+    product_record = manifest["ohosBuildProducts"]
+    product_rows = product_record["products"]
+    hap_destination = stage / PACKAGE_NAMES[("ohos", arch)][0]
+    app_destination = stage / PACKAGE_NAMES[("ohos", arch)][1]
+    for kind, destination in (("hap", hap_destination), ("app", app_destination)):
+        shutil.copy2(products[kind], destination)
+        app_build.verify_file(destination, product_rows[kind])
+    verified = verify_ohos_pair(hap_destination, app_destination, root, reports, arch)
+    hap_hashes = verified["nativeOutputHashes"]
+    hap_size, hap_sha256 = hap_destination.stat().st_size, sha256(hap_destination)
+    app_size, app_sha256 = app_destination.stat().st_size, sha256(app_destination)
+    source_app = verified["sourceApp"]
+    bundle_id = source_app["bundleName"]
+    identity = {"sourceCommit": product_record["sourceCommit"], "coreCommit": product_record["coreCommit"],
+                "flutterCommit": product_record["flutterCommit"], "ohosSdk": product_record["ohosSdk"],
+                "nativeRuntime": product_record["nativeRuntime"]}
+    common = {"validation": ["unsigned-build-product", "bundle-id", "arm64-only",
+              "flutter-payload", "ohos-schema1-runtime-and-hashes"],
+              "installVerified": False, "signatureVerified": False,
+              "bundleIdentifier": bundle_id, "ohosBuildIdentity": identity}
+    hap_row = {**common, "nativeOutputHashes": hap_hashes,
+               "sourceProductSize": hap_size, "sourceProductSha256": hap_sha256}
+    app_row = {**common, "validation": ["unsigned-build-product", "pack-info-app-version",
+               "entry-module-name-and-type", "nested-filename-package-name",
+               "nested-hap-byte-identity", "nested-runtime-hashes"],
+               "sourceProductSize": app_size, "sourceProductSha256": app_sha256,
+               "packInfoSchemaEvidence": verified["packInfoSchemaEvidence"],
+               "embeddedHap": verified["embeddedHap"],
+               "embeddedNativeOutputHashes": hap_hashes}
+    return [(hap_destination, "hap", hap_row), (app_destination, "app", app_row)]
 
 
 def desktop_bundle(root, platform, arch):
@@ -571,7 +707,7 @@ def signing_note(platform):
     details = {
         "android": "APKs use the Android debug key for testing. They are not store releases. " + ARMV7_BLOCKER,
         "ios": "Unsigned IPA. Signing identity and a matching provisioning profile are required before device installation.",
-        "ohos": "Unsigned HAP build product. Matching certificate, profile and signing key are required before device installation. ZIP verification is not signature verification.",
+        "ohos": "Unsigned HAP and APP build products. Matching certificate, profile and signing key are required before device installation. ZIP verification is not signature verification.",
         "linux": "Unsigned Debian package. Desktop Rust execution requires cargo and rustc on PATH.",
         "windows": "Unsigned Windows setup executable. Desktop Rust execution requires cargo and rustc on PATH.",
         "macos": "Ad hoc-signed application; not notarized. Desktop Rust execution requires cargo and rustc on PATH.",

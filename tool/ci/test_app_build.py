@@ -850,6 +850,159 @@ class OrchestrationContracts(unittest.TestCase):
                 self.assertIn(publication + " publication failure",
                               (output / "reports/finalize-failure.txt").read_text(encoding="utf-8"))
 
+    def ohos_build_fixture(self, temporary):
+        fixture = self.core_dependency_fixture(str(Path(temporary).resolve()))
+        fixture.args.platform, fixture.args.arch = "ohos", "arm64"
+        fixture.args.work_root = fixture.root / "runner work"
+        tools = fixture.args.work_root / "harmonyos-sdk/command-line-tools"
+        fixture.hvigor = tools / "bin" / ("hvigorw.bat" if os.name == "nt" else "hvigorw")
+        fixture.hvigor.parent.mkdir(parents=True)
+        fixture.hvigor.write_bytes(b"hosted command fixture only")
+        fixture.sdk_home = tools / "sdk"
+        support.write_json(fixture.root / "ohos/AppScope/app.json5", {"app": {"bundleName": "com.azurekiln.qfli.rust"}})
+        fixture.profile = fixture.root / "ohos/build-profile.json5"
+        fixture.hvigor_config = fixture.root / "ohos/hvigor/hvigor-config.json5"
+        support.write_json(fixture.profile, {"app": {"signingConfigs": [], "products": [
+                           {"name": "default", "signingConfig": "fixture", "compileSdkVersion": 24}]}})
+        support.write_json(fixture.hvigor_config, {"properties": {"otherFlag": True}})
+        fixture.originals = {path: path.read_bytes() for path in (fixture.profile, fixture.hvigor_config)}
+        fixture.objects = {key: str(index) * 40 for index, key in enumerate(app.RUNTIME_INPUTS, start=1)}
+        fixture.manifest.update(source={"commit": "a" * 40}, flutter={"commit": app.FLUTTER_COMMIT},
+                                ohosSdk={"release": app.OHOS_SDK_RELEASE, "sha256": app.OHOS_SDK_SHA256,
+                                         "provenance": "third_party_repackaged_mirror"},
+                                nativeRuntime={"status": "verified_and_installed", "runId": "42", "runAttempt": "1",
+                                               "sourceCommit": "c" * 40, "packages": [{"target": "ohos-arm64"}],
+                                               "inputCompatibility": {"method": "exact_git_objects", "objects": fixture.objects}})
+        fixture.products = {"hap": fixture.root / "ohos/entry/build/default/outputs/default/entry-default-unsigned.hap",
+                            "app": fixture.root / "ohos/build/outputs/default/qfli-default-unsigned.app"}
+        for kind, path in fixture.products.items():
+            path.parent.mkdir(parents=True)
+            path.write_bytes(("real " + kind + " output fixture").encode())
+        return fixture
+
+    def ohos_git_identity(self, fixture, directory, *arguments):
+        if directory == fixture.args.flutter_root:
+            return app.FLUTTER_COMMIT
+        if arguments == ("status", "--porcelain", "--", "ohos/build-profile.json5", "ohos/hvigor/hvigor-config.json5"):
+            return ""
+        if arguments and arguments[-1].startswith("HEAD:"):
+            return fixture.objects[arguments[-1][5:]]
+        return "b" * 40
+
+    def test_ohos_release_runs_pinned_assemble_app_inside_unsigned_context_and_retains_both_products(self):
+        for failing_step in (None, "hap", "assembleApp"):
+            with self.subTest(failing_step=failing_step), tempfile.TemporaryDirectory() as temporary:
+                fixture = self.ohos_build_fixture(temporary)
+                observed = []
+
+                def command(arguments, log, **keywords):
+                    arguments = list(map(str, arguments))
+                    observed.append(arguments)
+                    self.assertIs(support.read_json(fixture.hvigor_config)["properties"]["enableSignTask"], False)
+                    profile = support.read_json(fixture.profile)["app"]
+                    self.assertEqual(profile["signingConfigs"], [])
+                    self.assertNotIn("signingConfig", profile["products"][0])
+                    self.assertNotIn("compileSdkVersion", profile["products"][0])
+                    if "assembleApp" in arguments:
+                        self.assertEqual(arguments, [str(fixture.hvigor), "--mode", "project", "-p", "product=default",
+                                                    "-p", "buildMode=release", "assembleApp", "--no-daemon"])
+                        self.assertTrue(Path(arguments[0]).is_absolute())
+                        self.assertEqual(keywords["cwd"], fixture.root / "ohos")
+                        self.assertNotIn("--no-pub", observed[-2])
+                    if failing_step and failing_step in arguments:
+                        raise RuntimeError("simulated " + failing_step + " failure")
+
+                with patch.object(app, "ROOT", fixture.root), \
+                        patch.object(app, "git_value", side_effect=lambda directory, *args: self.ohos_git_identity(fixture, directory, *args)), \
+                        patch.object(app, "run", side_effect=command), \
+                        patch.dict(os.environ, {"HOS_SDK_HOME": str(fixture.sdk_home)}), \
+                        patch.dict(sys.modules, {"json5": SimpleNamespace(loads=json.loads)}):
+                    if failing_step:
+                        with self.assertRaisesRegex(RuntimeError, "simulated"):
+                            app.build(fixture.args, fixture.manifest)
+                    else:
+                        app.build(fixture.args, fixture.manifest)
+                for path, original in fixture.originals.items():
+                    self.assertEqual(path.read_bytes(), original)
+                if failing_step:
+                    self.assertNotIn("ohosBuildProducts", fixture.manifest)
+                    self.assertFalse((fixture.args.output / "reports/ohos-build-products.json").exists())
+                else:
+                    self.assertEqual(len(observed), 3)
+                    record = support.read_json(fixture.args.output / "reports/ohos-build-products.json")
+                    self.assertEqual(record, fixture.manifest["ohosBuildProducts"])
+                    retained = fixture.root / "build/app-intermediates/ohos-arm64"
+                    with tarfile.open(retained / "flutter-packaging-inputs.tar.gz") as archive:
+                        self.assertEqual(len(archive.getmembers()), 2)
+                        for path in fixture.products.values():
+                            self.assertEqual(archive.extractfile("payload/" + path.relative_to(fixture.root).as_posix()).read(), path.read_bytes())
+                    provenance = support.read_json(retained / "provenance.json")
+                    self.assertEqual(provenance["ohosBuildProducts"], record)
+                    self.assertEqual(provenance["ohosSdk"], fixture.manifest["ohosSdk"])
+                    self.assertEqual(fixture.manifest["intermediates"]["retentionDays"], 1)
+
+    def test_ohos_packaging_inputs_reject_record_identity_path_and_byte_drift(self):
+        for mutation in ("source", "core", "flutter", "sdk", "native", "path", "file", "size", "hash", "bytes", "report"):
+            with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as temporary:
+                fixture = self.ohos_build_fixture(temporary)
+                with patch.object(app, "ROOT", fixture.root), \
+                        patch.object(app, "git_value", side_effect=lambda directory, *args: self.ohos_git_identity(fixture, directory, *args)):
+                    app.record_ohos_products(fixture.args, fixture.manifest)
+                    record = fixture.manifest["ohosBuildProducts"]
+                    if mutation in ("source", "core", "flutter"):
+                        record[mutation + "Commit"] = "d" * 40
+                    elif mutation == "sdk":
+                        record["ohosSdk"] = {**record["ohosSdk"], "sha256": "d" * 64}
+                    elif mutation == "native":
+                        record["nativeRuntime"] = {**record["nativeRuntime"], "runId": "99"}
+                    elif mutation == "path":
+                        record["products"]["app"]["path"] = "ohos/build/outputs/../escape-unsigned.app"
+                    elif mutation == "file":
+                        record["products"]["app"]["file"] = "other-unsigned.app"
+                    elif mutation == "size":
+                        record["products"]["app"]["size"] = 0
+                    elif mutation == "hash":
+                        record["products"]["app"]["sha256"] = "0" * 64
+                    elif mutation == "bytes":
+                        fixture.products["app"].write_bytes(b"substituted valid-looking build product")
+                    if mutation == "report":
+                        report = {**record, "sourceCommit": "d" * 40}
+                    else:
+                        report = record
+                    support.write_json(fixture.args.output / "reports/ohos-build-products.json", report)
+                    with self.assertRaises(RuntimeError):
+                        app.packaging_inputs(fixture.args, fixture.manifest)
+
+    def test_ohos_output_discovery_rejects_missing_duplicate_and_linked_products(self):
+        for mutation in ("missing", "duplicate", "link"):
+            with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as temporary:
+                fixture = self.ohos_build_fixture(temporary)
+                product = fixture.products["app"]
+                if mutation == "missing":
+                    product.unlink()
+                elif mutation == "duplicate":
+                    product.with_name("other-unsigned.app").write_bytes(b"other")
+                else:
+                    target = product.with_name("original.app")
+                    product.rename(target)
+                    try:
+                        product.symlink_to(target.name)
+                    except OSError:
+                        self.skipTest("The hosted user lacks symlink privileges")
+                with self.assertRaisesRegex(RuntimeError, "unsigned OHOS APP"):
+                    app.ohos_product_paths(fixture.root)
+
+    def test_ohos_assemble_rejects_other_sdk_and_missing_pinned_wrapper(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            fixture = self.ohos_build_fixture(temporary)
+            with patch.dict(os.environ, {"HOS_SDK_HOME": str(fixture.root / "other/sdk")}):
+                with self.assertRaisesRegex(RuntimeError, "Pinned OHOS SDK setup"):
+                    app.ohos_assemble_app_command(fixture.args)
+            fixture.hvigor.unlink()
+            with patch.dict(os.environ, {"HOS_SDK_HOME": str(fixture.sdk_home)}):
+                with self.assertRaisesRegex(RuntimeError, "wrapper is missing"):
+                    app.ohos_assemble_app_command(fixture.args)
+
     def test_ohos_build_uses_typed_no_sign_config_and_restores_both_files(self):
         for fails in (False, True):
             with self.subTest(fails=fails), tempfile.TemporaryDirectory() as temporary:
@@ -897,7 +1050,7 @@ class OrchestrationContracts(unittest.TestCase):
             archive = root / "inputs.tar.gz"
             args = argparse.Namespace(platform="linux", arch="x64")
             with patch.object(app, "ROOT", root):
-                selection = app.archive_packaging_inputs(app.packaging_inputs(args), archive)
+                selection = app.archive_packaging_inputs(app.packaging_inputs(args, {}), archive)
             self.assertGreater(selection["uncompressedBytes"], 0)
             self.assertEqual(selection["archiveSha256"], support.sha256(archive))
             with tarfile.open(archive) as package:

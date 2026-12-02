@@ -4,11 +4,13 @@ External platform tools are mocked here. Real hosted installer checks remain
 mandatory and are not replaced by these tests.
 """
 
+import copy
 import hashlib
 import io
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 import plistlib
 import stat
 import tempfile
@@ -16,6 +18,7 @@ import unittest
 from unittest import mock
 import zipfile
 
+import app_build
 import package_installer as packaging
 from ci_support import APP_ID, PACKAGE_NAMES, SIGNING, read_json, sha256, write_json
 from miri_build_support import GUEST_TARGET, RUST_COMMIT, RUST_VERSION
@@ -91,6 +94,58 @@ class PackagingFixtures(unittest.TestCase):
                 bundle.writestr(name, data)
         stream.seek(0)
         return stream
+
+    def ohos_products(self):
+        runtime, assets, libraries = self.runtime()
+        source_app = {"bundleName": "com.azurekiln.qfli.rust", "versionCode": 1000000, "versionName": "1.0.0"}
+        write_json(self.root / "ohos/AppScope/app.json5", {"app": source_app})
+        entries = {"resources/rawfile/flutter_assets/" + name: data for name, data in assets.items()}
+        entries.update({"libs/arm64-v8a/" + name: data for name, data in libraries.items()})
+        entries.update({"libs/arm64-v8a/libflutter.so": b"engine", "libs/arm64-v8a/libapp.so": b"snapshot",
+                        "module.json": json.dumps({"app": source_app,
+                                                   "module": {"name": "entry", "type": "entry"}}).encode()})
+        hap = self.root / "ohos/entry/build/default/outputs/default/entry-default-unsigned.hap"
+        hap.parent.mkdir(parents=True)
+        hap.write_bytes(self.zip_bytes(entries).getvalue())
+        app = self.root / "ohos/build/outputs/default/qfli-default-unsigned.app"
+        app.parent.mkdir(parents=True)
+        pack_info = {"summary": {"app": {"bundleName": source_app["bundleName"],
+                                      "version": {"code": source_app["versionCode"], "name": source_app["versionName"]}},
+                                 "modules": [{"distro": {"moduleType": "entry", "moduleName": "entry"}}]},
+                     "packages": [{"name": "entry-default", "moduleType": "entry"}]}
+        manifest = self.initialize("ohos", "arm64")
+        objects = {name: str(index) * 40 for index, name in enumerate(app_build.RUNTIME_INPUTS, start=1)}
+        manifest.update(source={"commit": "a" * 40, "runId": "123"}, core={"commit": "b" * 40},
+                        flutter={"commit": app_build.FLUTTER_COMMIT},
+                        ohosSdk={"release": app_build.OHOS_SDK_RELEASE, "sha256": app_build.OHOS_SDK_SHA256,
+                                 "provenance": "third_party_repackaged_mirror"},
+                        nativeRuntime={"status": "verified_and_installed", "sourceCommit": "c" * 40,
+                                       "runId": "42", "runAttempt": "1", "packages": [{"target": "ohos-arm64"}],
+                                       "inputCompatibility": {"method": "exact_git_objects", "objects": objects}})
+        fixture = SimpleNamespace(hap=hap, app=app, entries=entries, pack_info=pack_info, manifest=manifest,
+                                  objects=objects, runtime=runtime, nested_name="entry-default.hap")
+        self.rewrite_ohos_app(fixture)
+        return fixture
+
+    def record_ohos_fixture(self, fixture):
+        with mock.patch.object(app_build, "ROOT", self.root), \
+                mock.patch.object(app_build, "git_value", side_effect=lambda root, *args: fixture.objects[args[-1][5:]]):
+            app_build.record_ohos_products(SimpleNamespace(output=self.output), fixture.manifest)
+        write_json(self.output / "manifest.json", fixture.manifest)
+
+    def rewrite_ohos_app(self, fixture, *, nested_bytes=None, extra=None, include_info=True):
+        entries = {fixture.nested_name: fixture.hap.read_bytes() if nested_bytes is None else nested_bytes}
+        if include_info:
+            entries["pack.info"] = json.dumps(fixture.pack_info).encode()
+        entries.update(extra or {})
+        fixture.app.write_bytes(self.zip_bytes(entries).getvalue())
+        self.record_ohos_fixture(fixture)
+
+    def package_ohos_fixture(self, fixture, stage=None):
+        stage = stage or self.root / "stage"
+        stage.mkdir(parents=True, exist_ok=True)
+        with mock.patch.object(app_build, "git_value", side_effect=lambda root, *args: fixture.objects[args[-1][5:]]):
+            return packaging.package_ohos(self.root, stage, self.output / "reports", "arm64")
 
 
 class PathAndArchiveTests(PackagingFixtures):
@@ -224,25 +279,102 @@ class RuntimeArchiveTests(PackagingFixtures):
         with self.assertRaisesRegex(RuntimeError, "three-ABI"):
             packaging.package_android(self.root, self.root, self.output, "all")
 
-    def test_hap_uses_real_source_bundle_identity_not_generic_app_id(self):
-        manifest, assets, libraries = self.runtime()
-        bundle_id = "com.azurekiln.qfli.rust"
-        self.assertNotEqual(bundle_id, APP_ID)
-        write_json(self.root / "ohos/AppScope/app.json5", {"app": {"bundleName": bundle_id}})
-        folder = self.root / "ohos/entry/build/default/outputs/default"
-        folder.mkdir(parents=True)
-        entries = {"resources/rawfile/flutter_assets/" + name: data for name, data in assets.items()}
-        entries.update({"libs/arm64-v8a/" + name: data for name, data in libraries.items()})
-        entries.update({"libs/arm64-v8a/libflutter.so": b"engine", "libs/arm64-v8a/libapp.so": b"snapshot",
-                        "module.json": json.dumps({"app": {"bundleName": bundle_id}, "module": {"type": "entry"}}).encode()})
-        (folder / "entry-default-unsigned.hap").write_bytes(self.zip_bytes(entries).getvalue())
-        stage = self.root / "stage"
-        stage.mkdir()
-        rows = packaging.package_ohos(self.root, stage, self.output, "arm64")
-        self.assertEqual(rows[0][2]["bundleIdentifier"], bundle_id)
-        self.assertFalse(rows[0][2]["signatureVerified"])
-        self.assertFalse(rows[0][2]["installVerified"])
-        self.assertEqual(manifest["schemaVersion"], 1)
+    def test_hap_and_real_app_use_source_identity_and_exact_nested_runtime_bytes(self):
+        fixture = self.ohos_products()
+        rows = self.package_ohos_fixture(fixture)
+        self.assertEqual([kind for _, kind, _ in rows], ["hap", "app"])
+        for path, kind, checks in rows:
+            self.assertEqual(checks["bundleIdentifier"], "com.azurekiln.qfli.rust")
+            self.assertNotEqual(checks["bundleIdentifier"], APP_ID)
+            self.assertFalse(checks["signatureVerified"])
+            self.assertFalse(checks["installVerified"])
+            self.assertEqual(checks["sourceProductSha256"], sha256(path))
+            self.assertEqual(checks["sourceProductSize"], path.stat().st_size)
+            self.assertEqual(checks["ohosBuildIdentity"]["sourceCommit"], "a" * 40)
+        self.assertEqual(rows[0][0].read_bytes(), fixture.hap.read_bytes())
+        self.assertEqual(rows[1][0].read_bytes(), fixture.app.read_bytes())
+        checks = rows[1][2]
+        self.assertEqual(checks["embeddedHap"], {"file": fixture.nested_name,
+                         "size": fixture.hap.stat().st_size, "sha256": sha256(fixture.hap)})
+        self.assertEqual(checks["embeddedNativeOutputHashes"], rows[0][2]["nativeOutputHashes"])
+        self.assertEqual(checks["packInfoSchemaEvidence"]["summary"], fixture.pack_info["summary"])
+        self.assertEqual(checks["packInfoSchemaEvidence"]["packages"], fixture.pack_info["packages"])
+        self.assertEqual(fixture.runtime["schemaVersion"], 1)
+
+    def test_pack_info_empty_and_semantic_mismatches_fail(self):
+        fixture = self.ohos_products()
+        valid = copy.deepcopy(fixture.pack_info)
+        mutations = {
+            "empty": lambda info: info.clear(),
+            "bundle": lambda info: info["summary"]["app"].update(bundleName=APP_ID),
+            "version_code": lambda info: info["summary"]["app"]["version"].update(code=1000001),
+            "version_type": lambda info: info["summary"]["app"]["version"].update(code="1000000"),
+            "version_name": lambda info: info["summary"]["app"]["version"].update(name="2.0.0"),
+            "distro_type": lambda info: info["summary"]["modules"][0]["distro"].update(moduleType="feature"),
+            "distro_name": lambda info: info["summary"]["modules"][0]["distro"].update(moduleName="other"),
+            "missing_module": lambda info: info["summary"].update(modules=[]),
+            "extra_module": lambda info: info["summary"]["modules"].append(info["summary"]["modules"][0]),
+            "package_type": lambda info: info["packages"][0].update(moduleType="feature"),
+            "package_name": lambda info: info["packages"][0].update(name="other-default"),
+            "extra_package": lambda info: info["packages"].append(info["packages"][0]),
+        }
+        for name, mutate in mutations.items():
+            with self.subTest(mutation=name):
+                fixture.pack_info = copy.deepcopy(valid)
+                mutate(fixture.pack_info)
+                self.rewrite_ohos_app(fixture)
+                with self.assertRaisesRegex(RuntimeError, "pack.info"):
+                    self.package_ohos_fixture(fixture, self.root / ("stage-" + name))
+
+    def test_app_rejects_missing_info_extra_hap_unsafe_and_wrong_nested_bytes(self):
+        fixture = self.ohos_products()
+        for mode in ("missing_info", "extra_hap", "wrong_bytes", "renamed", "nested_path", "traversal"):
+            with self.subTest(mode=mode):
+                fixture.nested_name = {"renamed": "other-default.hap", "nested_path": "payload/entry-default.hap",
+                                       "traversal": "../entry-default.hap"}.get(mode, "entry-default.hap")
+                changed_entries = {**fixture.entries, "libs/arm64-v8a/libapp.so": b"changed!"}
+                changed_hap = self.zip_bytes(changed_entries).getvalue()
+                self.assertEqual(len(changed_hap), fixture.hap.stat().st_size)
+                self.rewrite_ohos_app(fixture, include_info=mode != "missing_info",
+                                     nested_bytes=changed_hap if mode == "wrong_bytes" else None,
+                                     extra={"second.hap": fixture.hap.read_bytes()} if mode == "extra_hap" else None)
+                with self.assertRaises(RuntimeError):
+                    self.package_ohos_fixture(fixture, self.root / ("stage-" + mode))
+
+    def test_substituted_valid_pair_is_not_rehashed_into_build_provenance(self):
+        fixture = self.ohos_products()
+        original_manifest = copy.deepcopy(fixture.manifest)
+        original_record = read_json(self.output / "reports/ohos-build-products.json")
+        fixture.entries["libs/arm64-v8a/libapp.so"] = b"different-valid-Flutter-snapshot"
+        fixture.hap.write_bytes(self.zip_bytes(fixture.entries).getvalue())
+        fixture.app.write_bytes(self.zip_bytes({"pack.info": json.dumps(fixture.pack_info).encode(),
+                                              fixture.nested_name: fixture.hap.read_bytes()}).getvalue())
+        with self.assertRaisesRegex(RuntimeError, "bytes differ from the build product record"):
+            self.package_ohos_fixture(fixture)
+        self.assertEqual(read_json(self.output / "manifest.json"), original_manifest)
+        self.assertEqual(read_json(self.output / "reports/ohos-build-products.json"), original_record)
+
+    def test_staging_copy_must_match_recorded_bytes(self):
+        fixture = self.ohos_products()
+        original = packaging.shutil.copy2
+
+        def corrupt(source, destination, *args, **kwargs):
+            result = original(source, destination, *args, **kwargs)
+            if Path(destination).suffix == ".app":
+                Path(destination).write_bytes(b"substituted staged app")
+            return result
+
+        with mock.patch.object(packaging.shutil, "copy2", side_effect=corrupt):
+            with self.assertRaisesRegex(RuntimeError, "Runtime file hash differs"):
+                self.package_ohos_fixture(fixture)
+
+    def test_ohos_package_metadata_member_and_expansion_bounds(self):
+        fixture = self.ohos_products()
+        for name, value in (("MAX_OHOS_METADATA_BYTES", 1), ("MAX_OHOS_ARCHIVE_MEMBERS", 1),
+                            ("MAX_OHOS_PACKAGE_BYTES", 1)):
+            with self.subTest(bound=name), mock.patch.object(packaging, name, value):
+                with self.assertRaisesRegex(RuntimeError, "bound"):
+                    self.package_ohos_fixture(fixture, self.root / ("stage-" + name))
 
     def test_ios_records_transformed_final_native_hashes_but_still_checks_guest(self):
         _, assets, libraries = self.runtime("ios")
@@ -352,6 +484,82 @@ class DesktopContractTests(PackagingFixtures):
 
 
 class PublicationTests(PackagingFixtures):
+    def test_actual_ohos_pair_passes_full_finalizer_and_bad_pair_never_survives(self):
+        fixture = self.ohos_products()
+        fixture.manifest["completedStages"] = ["init", "preflight", "verify-core", "setup-ohos", "setup-flutter",
+                                               "resolve-runtime", "install-runtime", "build"]
+        args = SimpleNamespace(output=self.output, platform="ohos", arch="arm64", job_status="success")
+        for mode in ("success", "wrong_format", "missing_app", "extra", "changed_app"):
+            with self.subTest(mode=mode), mock.patch.object(packaging.sys, "platform", "linux"), \
+                    mock.patch.object(app_build, "ROOT", self.root), \
+                    mock.patch.object(app_build, "git_value", side_effect=lambda root, *args: fixture.objects[args[-1][5:]]), \
+                    mock.patch.object(app_build, "step_summary"):
+                write_json(self.output / "manifest.json", fixture.manifest)
+                rows = packaging.package_target("ohos", "arm64", self.output, root=self.root)
+                self.assertEqual({row["format"] for row in rows}, {"hap", "app"})
+                manifest = read_json(self.output / "manifest.json")
+                if mode == "wrong_format":
+                    report = read_json(self.output / "reports/packages.json")
+                    next(row for row in report["packages"] if row["format"] == "app")["format"] = "hap"
+                    write_json(self.output / "reports/packages.json", report)
+                elif mode == "missing_app":
+                    (self.output / "packages" / PACKAGE_NAMES["ohos", "arm64"][1]).unlink()
+                elif mode == "extra":
+                    (self.output / "packages/extra.app").write_bytes(b"not-declared")
+                elif mode == "changed_app":
+                    (self.output / "packages" / PACKAGE_NAMES["ohos", "arm64"][1]).write_bytes(b"substituted")
+                if mode != "success":
+                    with self.assertRaises(RuntimeError):
+                        app_build.finalize(args, manifest)
+                    self.assertEqual(manifest["status"], "failed")
+                    self.assertEqual(manifest["packages"], [])
+                    self.assertFalse((self.output / "packages").exists())
+                    self.assertFalse((self.output / "reports/packages.json").exists())
+                else:
+                    with mock.patch.object(packaging, "verify_ohos_pair", wraps=packaging.verify_ohos_pair) as pair_verifier:
+                        app_build.finalize(args, manifest)
+                    pair_verifier.assert_called_once()
+                    self.assertEqual(pair_verifier.call_args.args[:2],
+                                     (self.output / "packages" / PACKAGE_NAMES["ohos", "arm64"][0],
+                                      self.output / "packages" / PACKAGE_NAMES["ohos", "arm64"][1]))
+                    self.assertEqual(manifest["status"], "success")
+                    self.assertEqual(len(manifest["packages"]), 2)
+                    for row in manifest["packages"]:
+                        self.assertFalse(row["deviceReady"])
+                        self.assertFalse(row["signatureVerified"])
+                        self.assertEqual(row["signing"], SIGNING["ohos"])
+                    sums = (self.output / "SHA256SUMS").read_text()
+                    self.assertIn(sha256(self.output / "manifest.json"), sums)
+                    for name in PACKAGE_NAMES["ohos", "arm64"]:
+                        self.assertIn("packages/" + name, sums)
+                self.assertFalse(manifest["deviceReady"])
+                self.assertEqual(manifest["deviceTests"], "not_run")
+                self.assertFalse(manifest["applicationUiVerified"])
+        note = packaging.signing_note("ohos")
+        self.assertIn("Unsigned HAP and APP build products", note)
+        self.assertIn("ZIP verification is not signature verification", note)
+        self.assertIn("Device ready: false", note)
+
+    def test_ohos_second_product_failure_revokes_both_and_stale_report(self):
+        fixture = self.ohos_products()
+        fixture.pack_info = {}
+        self.rewrite_ohos_app(fixture)
+        stale = self.output / "packages/stale.hap"
+        stale.parent.mkdir()
+        stale.write_bytes(b"old package")
+        write_json(self.output / "reports/packages.json", {"packages": ["stale"]})
+        with mock.patch.object(packaging.sys, "platform", "linux"), \
+                mock.patch.object(app_build, "git_value", side_effect=lambda root, *args: fixture.objects[args[-1][5:]]):
+            with self.assertRaisesRegex(RuntimeError, "pack.info summary"):
+                packaging.package_target("ohos", "arm64", self.output, root=self.root)
+        result = read_json(self.output / "manifest.json")
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["packages"], [])
+        self.assertNotIn("package", result["completedStages"])
+        self.assertFalse((self.output / "packages").exists())
+        self.assertFalse((self.output / "reports/packages.json").exists())
+        self.assertNotIn("packages/", (self.output / "SHA256SUMS").read_text())
+
     def fake_packager(self, root, stage, reports, arch):
         path = stage / PACKAGE_NAMES[("ios", arch)][0]
         path.write_bytes(b"verified IPA fixture")

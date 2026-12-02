@@ -280,6 +280,19 @@ no-sign context, invoke the pinned SDK's absolute `hvigorw` with
 `--mode project -p product=default -p buildMode=release assembleApp --no-daemon`.
 Retain the actual generated HAP and APP with source/core/SDK/runtime provenance
 and individual size/hash records. Never rename a HAP or arbitrary ZIP to APP.
+Bind `reports/ohos-build-products.json` to the matching manifest record.
+Validate its source, core, Flutter, OHOS SDK and installed runtime identities
+before retaining intermediates, staging packages and finalizing publication.
+Each recorded product must remain a regular file under its expected output
+directory with the original size and SHA-256. Rehashing a substituted pair
+does not replace this build-record comparison.
+
+Validate the APP's bounded `pack.info` against the source bundle ID/version
+and the HAP's entry module. Require one root-level nested HAP whose name maps
+to the package metadata and whose bytes equal the separately published HAP.
+Keep archive member, expanded-byte and metadata bounds. Finalization checks
+the expected format for each package filename and reuses the package verifier
+to recheck the source-bound pair and its recorded nested evidence.
 Record unsigned state and never
 include signing credentials. OHOS API26 SDK source is a checksummed third-party
 repackaged mirror, not proof of official producer provenance.
@@ -613,7 +626,13 @@ does not claim those regressions have run or passed.
 
 Package tests must reject missing/extra packages, wrong ABI, wrong OHOS ID,
 stale runtime bytes, dishonest signing/device flags and absent desktop install
-verification. Require finalizer checksum/publication-failure cleanup assertions
+verification. OHOS regressions cover APP/HAP format
+selection, missing or mismatched pack.info fields, nested filename/byte drift,
+substituted valid package pairs and altered build-input identities. Exercise
+the real OHOS finalization path through the shared package verifier, including
+failure after staging. Verify `assembleApp --no-daemon` runs inside the typed
+no-sign context and both original configuration files restore after failures.
+Require finalizer checksum/publication-failure cleanup assertions
 for both installer and quality reports. C's authored quality regressions cover
 private machine capture with separate stderr, redacted published logs, nonzero
 exit, checksum/hash-read failure, partial checksum plus diagnostic failure,
