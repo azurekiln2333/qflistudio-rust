@@ -78,7 +78,9 @@ class QualityFixtures(unittest.TestCase):
         environment = {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted",
                        "RUNNER_TEMP": str(self.scratch), "GITHUB_SHA": SOURCE_SHA,
                        "GITHUB_REPOSITORY": "owner/rust", "GITHUB_RUN_ID": "100", "GITHUB_RUN_ATTEMPT": "2",
-                       "GITHUB_REF": "refs/pull/7/merge", "GITHUB_EVENT_NAME": "pull_request",
+                       "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "push",
+                       "GITHUB_EVENT_PATH": "", "GITHUB_BASE_REF": "", "GITHUB_HEAD_REF": "",
+                       "RUNTIME_RUN_ID": "",
                        "CORE_SHA": CORE_SHA, "APPROVED_CORE_SHA": CORE_SHA,
                        "CORE_SDK_CONTRACT": quality.app.SDK_CONTRACT, "QFLI_FLUTTER_ROOT": str(self.sdk)}
         self.environment = mock.patch.dict(os.environ, environment)
@@ -248,63 +250,62 @@ class QualityAssetInputTests(QualityFixtures):
             quality.install_quality_assets(self.args, manifest)
         self.assertEqual([call.args[1] for call in verify.call_args_list], list(quality.QUALITY_ASSET_TARGETS))
 
-    def test_selection_uses_both_targets_and_exact_input_object_validator(self):
+    def test_quality_asset_selection_delegates_to_shared_exact_source_selector(self):
         manifest = self.selected()
         selection = copy.deepcopy(manifest.pop("nativeAssetInputs"))
-        record = {"id": 200}
-        with mock.patch.object(quality.app, "api_json", return_value=record) as api, \
-                mock.patch.object(quality.app, "validate_runtime_run", return_value=selection) as validator, \
+        with mock.patch.object(quality.app, "select_runtime_source", return_value=selection) as selector, \
                 mock.patch.object(quality.app, "output_value") as outputs:
             quality.resolve_quality_assets(self.args, manifest)
-        api.assert_called_once_with("/repos/owner/rust/actions/runs/200")
-        validator.assert_called_once_with(record, "owner/rust", quality.quality_runtime_inputs(self.args),
-                                          ("ohos-arm64", "ohos-x64"))
+        selector.assert_called_once_with("owner/rust", quality.quality_runtime_inputs(self.args),
+                                         quality.QUALITY_ASSET_TARGETS, "200",
+                                         self.args.output / "reports/native-assets-rejections.json",
+                                         manifest["source"])
         self.assertEqual(outputs.call_args_list, [mock.call("run_id", "200"), mock.call("artifact_ids", "1,2")])
         self.assertEqual(manifest["nativeAssetInputs"]["status"], "selected_not_installed")
         self.assertFalse(manifest["prepared"])
 
-    def test_actual_selection_validator_rejects_expired_missing_and_incompatible_inputs(self):
-        record = {"id": 200, "run_attempt": 1, "html_url": "https://example.invalid/run/200",
-                  "status": "completed", "conclusion": "success", "head_sha": "c" * 40,
-                  "repository": {"full_name": "owner/rust"}, "head_repository": {"full_name": "owner/rust"},
-                  "event": "push", "head_branch": "main", "path": quality.app.NATIVE_WORKFLOW}
-        expected = quality.quality_runtime_inputs(self.args)
-        artifacts = [{"id": index + 1, "name": "native-runtime-" + key, "size_in_bytes": 100,
-                      "expired": False, "expires_at": "2099-01-01T00:00:00Z"}
-                     for index, key in enumerate(quality.QUALITY_ASSET_TARGETS)]
-        for reason in ("expired", "missing", "incompatible"):
-            with self.subTest(reason=reason):
-                manifest = quality.new_manifest(self.args)
-                self.args.run_id = "200"
-                rows = copy.deepcopy(artifacts)
-                inputs = dict(expected)
-                if reason == "expired":
-                    rows[1]["expires_at"] = "2000-01-01T00:00:00Z"
-                elif reason == "missing":
-                    rows.pop()
-                else:
-                    inputs[quality.app.RUNTIME_INPUTS[0]] = "f" * 40
-                with mock.patch.object(quality.app, "api_json", return_value=record), \
-                        mock.patch.object(quality.app, "runtime_input_identity", return_value=inputs), \
-                        mock.patch.object(quality.app, "runtime_artifacts", return_value=rows), \
-                        mock.patch.object(quality.app, "output_value") as outputs:
-                    with self.assertRaises(RuntimeError):
-                        quality.resolve_quality_assets(self.args, manifest)
-                self.assertNotIn("nativeAssetInputs", manifest)
-                outputs.assert_not_called()
+    def test_shared_selector_rejection_does_not_create_a_quality_selection(self):
+        manifest = quality.new_manifest(self.args)
+        self.args.run_id = "200"
+        with mock.patch.object(quality.app, "select_runtime_source", side_effect=RuntimeError("producer rejected")), \
+                mock.patch.object(quality.app, "output_value") as outputs:
+            with self.assertRaisesRegex(RuntimeError, "producer rejected"):
+                quality.resolve_quality_assets(self.args, manifest)
+        self.assertNotIn("nativeAssetInputs", manifest)
+        outputs.assert_not_called()
 
-    def test_automatic_selection_skips_rejected_runs_without_weakening_validation(self):
-        manifest = self.selected()
-        selection = manifest.pop("nativeAssetInputs")
-        self.args.run_id = None
-        with mock.patch.dict(os.environ, {"RUNTIME_RUN_ID": ""}), \
-                mock.patch.object(quality.app, "api_json", return_value={"workflow_runs": [{"id": 199}, {"id": 200}]}), \
-                mock.patch.object(quality.app, "validate_runtime_run",
-                                  side_effect=[RuntimeError("expired"), selection]) as validator, \
-                mock.patch.object(quality.app, "output_value"):
-            quality.resolve_quality_assets(self.args, manifest)
-        self.assertEqual(validator.call_count, 2)
-        self.assertEqual(manifest["nativeAssetInputs"]["runId"], "200")
+    def test_pr_quality_selection_delegates_to_offline_source_guard(self):
+        event = {"number": 7, "repository": {"full_name": "owner/rust"},
+                 "pull_request": {"number": 7,
+                                  "base": {"ref": "main", "sha": "b" * 40,
+                                           "repo": {"full_name": "owner/rust"}},
+                                  "head": {"ref": "feature", "sha": "c" * 40,
+                                           "repo": {"full_name": "owner/rust"}}}}
+        event_path = self.scratch / "pull-request-event.json"
+        event_path.write_text(json.dumps(event), encoding="utf-8")
+        environment = {"GITHUB_SHA": SOURCE_SHA, "GITHUB_REF": "refs/pull/7/merge",
+                       "GITHUB_EVENT_NAME": "pull_request", "GITHUB_EVENT_PATH": str(event_path),
+                       "GITHUB_BASE_REF": "main", "GITHUB_HEAD_REF": "feature",
+                       "GITHUB_RUN_ID": "100", "GITHUB_RUN_ATTEMPT": "2",
+                       "GH_TOKEN": "", "GITHUB_TOKEN": "", "ACTIONS_RUNTIME_TOKEN": ""}
+        with mock.patch.dict(os.environ, environment):
+            manifest = self.selected()
+            bootstrap = read_json(self.args.bootstrap / "manifest.json")
+            bootstrap["source"] = copy.deepcopy(manifest["source"])
+            write_json(self.args.bootstrap / "manifest.json", bootstrap)
+            bootstrap = quality.verify_bootstrap(self.args, require_sdk=False)
+            source = bootstrap["source"]
+            context = quality.app.runtime_source_context("owner/rust", source)
+            selection = manifest["nativeAssetInputs"]
+            selection.update(qualitySource=source, sourceCommit=SOURCE_SHA,
+                             sourceBinding=quality.app.runtime_source_binding(context))
+            with mock.patch.object(quality.app, "api_json",
+                                   side_effect=AssertionError("quality source guard called GitHub")):
+                quality.validate_quality_asset_selection(self.args, selection, bootstrap)
+                changed = copy.deepcopy(selection)
+                changed["sourceCommit"] = "c" * 40
+                with self.assertRaisesRegex(RuntimeError, "PR source binding"):
+                    quality.validate_quality_asset_selection(self.args, changed, bootstrap)
 
     def test_selection_rejects_another_quality_run_object_set_or_target(self):
         original = self.selected()["nativeAssetInputs"]
