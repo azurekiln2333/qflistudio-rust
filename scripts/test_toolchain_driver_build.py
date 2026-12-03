@@ -195,7 +195,7 @@ class HostedLockPreparationTests(unittest.TestCase):
             environment = driver.command_environment(work, toolchain)
             metadata = [str(cargo), "metadata", "--manifest-path", str(source / "Cargo.toml"), "--format-version=1"]
             self.assertEqual(run.call_args_list, [
-                mock.call(metadata + ["--no-deps"], env=environment, cwd=source, check=True,
+                mock.call(metadata, env=environment, cwd=source, check=True,
                           stdout=subprocess.DEVNULL, timeout=300),
                 mock.call([str(cargo), "fetch", "--locked", "--manifest-path", str(source / "Cargo.toml")],
                           env=environment, cwd=source, check=True, timeout=600),
@@ -228,7 +228,7 @@ class HostedLockPreparationTests(unittest.TestCase):
             self.assertFalse((root / driver.DRIVER_SOURCE / "Cargo.lock").exists())
             self.assertFalse((work / driver.RECEIPT).exists())
 
-    def test_unreviewed_resolution_is_rejected_before_dependency_fetch(self):
+    def test_unreviewed_resolution_is_rejected_before_locked_acceptance(self):
         with self.temp_root() as temporary:
             root, toolchain, work = self.inputs(temporary)
             with mock.patch.object(driver, "pinned_toolchain", return_value=(toolchain / "bin/rustc", toolchain / "bin/cargo")), \

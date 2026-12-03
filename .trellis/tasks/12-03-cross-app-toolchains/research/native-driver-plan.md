@@ -1,8 +1,10 @@
 # Rust native driver: implementation and ABI-root proposal
 
-Status: SOURCE PROPOSAL for coordinator and Next review, 2026-12-03.
-No native implementation is authorized by this report alone. P5 owns this report
-only. All paths below are relative to the isolated Rust worktree unless stated.
+Sections 1-9 preserve the 2026-12-03 SOURCE PROPOSAL and its reviewed ABI/root
+boundaries. Section 10 records the implemented receipt/parser slice after the
+coordinator's implementation grant. P5 owns the driver source, build helper,
+helper tests and this report. All paths are relative to the isolated Rust
+worktree unless stated.
 
 ## 1. Decision and immutable inputs
 
@@ -606,3 +608,190 @@ This session read source/Git/installed-header text and wrote only this report.
 No builds, tests, syntax checks, lint, dependency restoration, SDK installation,
 product execution, artifacts, Git writes or CI controls were run.
 Observed identity: newapi/gpt-6.1-sol, reasoning=max.
+
+## 10. Receipt/parser source freeze after transport recovery
+
+Status: READY for coordinator source capture and hosted validation, not a hosted
+PASS. Recovered base is `effef3a6d8762a8cc0df51b6a3ece126b242d27b` in
+`E:/MyNewProjects/Temp/qflistudio-rust-cross-app-toolchains-20261203`.
+Observed `PI_MODEL=gpt-6.1-sol` and `PI_REASONING_LEVEL=max`.
+Contract SHA is now `bd9a9e5fd29ed2fbdaef3309efb719ea43fcbfcd`, superseding
+the historical receipt proposal's amendment-3 `contractSha` only. Core remains
+`8e031313ffc8d531c5a6b4d131f721f35da04c86`. No accepted Core/Next
+implementation pin, generated lockfile, build receipt or runtime is invented.
+
+Saved corrections:
+
+- Every `TemporaryDirectory()` context string is consumed by `Path(temporary)`.
+- The manifest fixture supplies all ten actual integer limits. Hosted negatives
+  reject booleans, strings, null, tuple-shaped arrays, fractions, below/above
+  bounds, missing fields and extra fields.
+- Vacuous command-name/suffix assertions are replaced with mocked exact Cargo
+  invocations, ordering, failure propagation, fresh-root/hosted guards, isolated
+  cache paths and secret/override removal. Separate in-memory verifier fixtures
+  reject changed source/version/checksum, missing pins, duplicate/path packages
+  and checkout bytes that differ from the committed blob. These fixtures are
+  not a resolved Cargo lockfile and cannot authorize a build.
+- `prepare-lock` no longer fetches through the adapter manifest: that manifest
+  requires separately staged `native/miri`, which a parser job does not have.
+  It copies the existing reviewed adapter lock into standalone runner scratch,
+  runs real full `cargo metadata --format-version=1` there, verifies every
+  selected registry identity against the reference lock, fetches that graph
+  with `--locked`, then rechecks real metadata with `--locked --offline`.
+  Cargo alone writes the candidate lock. An unreviewed identity fails before
+  locked acceptance. Full metadata may populate the isolated runner cache.
+  The earlier `--no-deps` attempt did not resolve the lock and failed in hosted
+  run `47201917950`; it is not retained as a successful procedure.
+- `src/request.rs` is unchanged, retaining the explicit
+  `stdinPresent=false` plus nonzero-input semantic rejection.
+
+Raw-byte SHA-256 identities of the narrow bootstrap correction and preserved
+parser source. The separately authorized runtime harness is NOT part of this
+READY slice and is excluded from the bootstrap commit:
+
+| Path | SHA-256 |
+| --- | --- |
+| scripts/toolchain_driver_build.py | 34da166ff73aa39560a5a6db40acd066eeb07aac355710d3fce6d6b37527c87c |
+| scripts/test_toolchain_driver_build.py | e7fdaad4b6cf38a655dc4da5c2afb37bce2efac8cb5ae3cd8f8e8698ce042ffe |
+| native/toolchain_driver/Cargo.toml | 333de2d17a2046e21583d5b55989e216aad2b20bd7afee76297b3070c8a4a909 |
+| native/toolchain_driver/src/lib.rs (committed parser freeze at 4ffe8eb, not current harness WIP) | 865ffa5a2eb5c040192f28afa8c78d7eff98b9061ddd2c0dd24d56a41a2ae951 |
+| native/toolchain_driver/src/request.rs | fc24f2464ed2a4bfdb77cbac2e1807077705c3bda38c95381e2839d969299ef9 |
+
+### Toolchain-path correction and exact provenance boundary
+
+The coordinator's narrow follow-up fixes `build_drivers`: normalize the selected
+toolchain once before use, pass that absolute directory through validation and
+Cargo PATH, and set the build subprocess `RUSTC` to the checked absolute rustc.
+A hosted mock regression starts with a relative toolchain and hostile inherited
+RUSTC/PATH, then asserts the first Cargo invocation uses the checked compiler
+and absolute toolchain from its scratch working directory. It does not execute
+a local compiler or simulate successful Android bytes.
+
+Bare `verify_driver_build` is not independent driver provenance authentication.
+`abi_record` reads the current driver size/hash and checks the public compiled
+configuration marker. `expected_receipt` derives its expected driver identity
+from those same current bytes. A substituted same-ABI/configuration PIE and a
+recomputed receipt can therefore satisfy that consistency check. Source-object
+checks bind stated inputs but do not cryptographically prove a binary was built
+from them. Plan section 9.6 must not be reported as covered by self-rehashing.
+
+The module's existing caller-provided `manifest_hash` is the separate input
+anchor: `verify_manifest` checks raw manifest bytes against it before parsing.
+`verify_driver_projection` binds receipt driver rows to that manifest's
+`nativeFiles`, and `verify_native` checks actual files against those rows. The
+anchored manifest bytes are rechecked on copy. An owned helper regression calls
+those actual module digest/projection functions without changing module source.
+It mutates a structurally valid same-ABI ELF fixture, recomputes its driver hash
+in the receipt and asserts frozen-manifest projection rejection. It then changes
+the manifest too and asserts the original external manifest digest rejects it.
+The fixture contains no real executable instructions and proves no execution.
+
+This anchor is effective only if the workflow supplies a trusted expected
+manifest digest rather than recomputing it from arbitrary replacement inputs.
+No independently accepted source-to-driver producer attestation or final
+same-run candidate/gate/promotion receipt has been delivered. That independent
+provenance/promotion gate remains PENDING. Do not add receipt fields, invent a
+trust source or claim that source/marker/package consistency closes it.
+
+### Actual hosted bootstrap failure and lock-resolution correction
+
+The coordinator committed/pushed the first receipt/parser slice as
+`4ffe8eb17fe7a7f5aa51164f42198713637c6b52`. GitHub Actions run
+`47201917950`, attempt 1, completed with failure. Helper regressions passed.
+The actual pinned toolchain installed and `rustc -vV` reported release 1.98.1,
+commit `48a229ceaefd4985c50990b14116b6d856af0985`. Lock preparation failed
+at `verify_lock` with `Driver lockfile contains an unexpected path package`.
+No parser compilation/test or successful candidate-lock receipt was reached.
+No artifact was downloaded locally.
+
+Pinned upstream source confirms the cause and the bounded repair. Rust commit
+`48a229ceaefd4985c50990b14116b6d856af0985` selects Cargo submodule
+`797e8a9bca276c1c9f9f738d2a20f484fa4eea9d`:
+
+- `src/cargo/ops/cargo_output_metadata.rs`, blob
+  `929a4892e97a58e23ac8b48056e9355ddfe3edaa`, lines 35-43: `no_deps`
+  serializes workspace members with `None` resolve. The other branch calls
+  `build_resolve_graph`; lines 158-168 invoke `resolve_ws_with_opts`.
+- `src/cargo/ops/resolve.rs`, lines 357-371, loads the previous package lock,
+  resolves against it and writes the new lock. Lines 431-484 retain/prefer
+  previous compatible identities.
+- `src/cargo/ops/cargo_update.rs`, blob
+  `0cf2ae9eef76b4c0805330098257f1d1d9273be4`, lines 40-53: `generate_lockfile`
+  passes `previous_resolve=None`, so it is not the pin-preserving choice.
+
+The saved repair removes only `--no-deps` from initial standalone metadata.
+The seeded lock and strict exact-source/version/checksum verifier remain.
+Mocked invocation coverage matches that change. Hosted verification of the
+repaired lock path remains PENDING; do not treat source inspection as its pass.
+
+### Hosted procedure for the workflow owner
+
+Run on a GitHub-hosted Linux runner with Python 3.11+ and the minimal executable
+Rust toolchain, version `1.98.1`, commit
+`48a229ceaefd4985c50990b14116b6d856af0985`. The existing
+`ci_native_runtime.Runner.toolchain("x86_64-unknown-linux-gnu", reference=False)`
+can prepare that toolchain in its own independent runner scratch. Do not install
+`rustc-dev`, build Miri/rustc or stage `native/miri` for the parser procedure.
+Keep the bootstrap work/output roots disjoint from the lock work root.
+
+The following are hosted commands, not local executions:
+
+```sh
+python -m unittest discover -s scripts -p test_toolchain_driver_build.py -v
+python scripts/toolchain_driver_build.py prepare-lock \
+  --toolchain "$TOOLCHAIN" --work-root "$RUNNER_TEMP/toolchain-driver-lock"
+```
+
+Set `PYTHONDONTWRITEBYTECODE=1`. `WORK` below is exactly the same fresh work
+root passed to the CLI. The source is `WORK/source`, the real candidate lock
+is `WORK/source/Cargo.lock`, the cache is `WORK/cargo-home`, and test outputs
+stay `WORK/target`. `prepare_lock(...)` also returns that lock path when called
+as Python. The CLI prints its unmodified bounded UTF-8 text between exact lines:
+
+```text
+BEGIN REVIEWABLE native/toolchain_driver/Cargo.lock
+END REVIEWABLE native/toolchain_driver/Cargo.lock
+```
+
+The caller must preserve the CLI's nonzero status through any log piping and
+must not turn marker discovery into lock acceptance. After successful prepare,
+the callable test environment API is `command_environment(Path(WORK),
+Path(TOOLCHAIN))`. Use its returned environment for the real host Cargo process:
+
+```python
+from pathlib import Path
+import subprocess
+import sys
+sys.path.insert(0, "scripts")
+import toolchain_driver_build as driver
+work, toolchain = Path(WORK), Path(TOOLCHAIN)
+subprocess.run([
+    str(toolchain / "bin/cargo"), "test", "--lib", "--locked", "--offline",
+    "--manifest-path", str(work / "source/Cargo.toml"),
+], cwd=work / "source", env=driver.command_environment(work, toolchain),
+   check=True, timeout=600)
+```
+
+The committed parser-only `src/lib.rs` exposes `request`; Cargo discovers the
+ten unchanged `#[test]` parser functions inside `src/request.rs` through
+`--lib`. This bootstrap correction does not include the runtime harness.
+Separately authorized private Linux-x64 test-only inclusions are saved WIP,
+awaiting their own coherent source freeze and hosted compile/discovery/test
+evidence. They have not been compiled or discovered. They are intended to
+require no generated runtime configuration, Android executable or enabled
+profile. Record actual hosted counts/results only after their own capture.
+
+Hard failures: wrong/missing hosted environment, missing `RUNNER_TEMP`, wrong
+Rust release/commit, reused or linked scratch, overlap with checkout/toolchain,
+missing crate/reference lock, any registry identity outside the reviewed lock,
+or any Cargo/helper failure. Lock preparation does not write the checkout or
+produce `native-driver-build.json`. Native build/verification separately hard-
+fails on absent real `src/main.rs`, committed Cargo.lock, optional ABI header/
+symbols, exact matching selected runtime, generated manifest inputs, NDK or PIE
+bytes. Empty profiles remain unavailable.
+
+No local checks, builds, tests, syntax/lint, installation, downloads, Git writes
+or CI controls were executed. P2 header-chain and P4 ABI sources were not edited.
+The subsequent PIE/main/runtime slice is separately in progress and does not
+change this parser freeze into execution evidence.
+

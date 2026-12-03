@@ -464,12 +464,13 @@ def prepare_lock(toolchain, work_root, *, root=ROOT):
     # crate. The adapter manifest requires a separately staged ../miri source
     # tree and is deliberately not used by this lightweight parser procedure.
     shutil.copyfile(baseline, source / "Cargo.lock")
-    # Resolve registry metadata without downloading/building the dependency
-    # graph. Cargo writes the real candidate lock in runner scratch. It may
-    # retain compatible baseline pins; the verifier rejects any new identity
-    # before the locked fetch. No lock bytes are synthesized by this helper.
+    # Full metadata performs ordinary lock-preserving resolution for the
+    # standalone crate. --no-deps does not rewrite the seeded adapter graph
+    # (hosted run 47201917950). Resolution may populate this isolated cache,
+    # but builds nothing; every selected identity is checked before acceptance.
+    # No lock bytes are synthesized by this helper.
     subprocess.run([str(cargo), "metadata", "--manifest-path", str(source / "Cargo.toml"),
-                    "--format-version=1", "--no-deps"],
+                    "--format-version=1"],
                    env=environment, cwd=source, check=True, stdout=subprocess.DEVNULL, timeout=300)
     lock = source / "Cargo.lock"
     verify_lock(lock, baseline)
