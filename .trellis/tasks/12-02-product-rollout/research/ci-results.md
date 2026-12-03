@@ -1010,3 +1010,537 @@ tag action was taken here.
 - All evidence above is GitHub metadata and hosted log stdout. No artifact
   was downloaded, no local check, build, lint, syntax or install ran, no
   workflow was rerun or cancelled, and no Git write occurred.
+
+## SHA 3970a86e7f820348864d6418f01cf55c8338beda — OHOS effective-version repair
+
+### Exact event identity and the first root failure
+
+Exact head `3970a86e7f820348864d6418f01cf55c8338beda` on PR #1,
+`feat/product-rollout-20261202`, event `pull_request`. All four runs were
+created at `2026-12-03T02:52:46Z`. Checkout logs prove the executed merge
+`1865261c07bdf454e23c106570ec31955976ad2a`
+(`Merge 3970a86... into bed35295...`). Its immutable parents are
+`[bed352954271d43ae7121e5a5dd9a71fb4f77ff7,
+3970a86e7f820348864d6418f01cf55c8338beda]`.
+
+The PR event did **not** re-base. GitHub's REST `pull_requests[0].base.sha`
+still reports `87179759f7ec9c0dfd958d5d318499d31d5f6f1f`, while the merge
+GitHub actually built uses `bed35295...`, which is the current main tip and
+contains the two docs commits published after PR #1 opened. Base main
+`87179759` is an ancestor of `bed35295`, so the merge parents and the stale
+projection disagree.
+
+| Workflow | Run ID | State at 02:57Z |
+| --- | --- | --- |
+| Cloud checks | 47023231284 | queued; macOS 143969834568 success, Ubuntu in progress, Windows and policy queued |
+| Application quality | 47023231222 | completed / failure |
+| App installers | 47023231254 | in progress; macOS and Ubuntu orchestration success, Windows orchestration in progress |
+| Native runtime | 47023231282 | queued; one job `Shared Linux x64 MIR data` 143971062874 |
+
+First root failure is quality core-bound job `143969833416`, step 11
+`Select exact-input OHOS assets for packaged-manifest tests`, at
+`2026-12-03T02:54:31.6482360Z`:
+
+```text
+Runtime source: {"reason": "Runtime merge commit parents differ from current event base/head", "runId": null, "status": "rejected"}
+##[error]Stage quality-resolve-assets failed; see quality-resolve-assets-failure.txt
+RuntimeError: Runtime merge commit parents differ from current event base/head
+```
+
+The rejecting source is `tool/ci/app_build.py` in the tested merge, which
+compares the immutable merge parents against `[event base sha, event head
+sha]` taken from `GITHUB_EVENT_PATH`. The selector contract is correct and is
+not weakened by this record. Steps 12–14 were skipped; steps 15–18
+(`quality-format`, `quality-analyze`, `quality-test`, `quality-finalize`)
+failed closed with `Quality prepare did not complete; no check may pass` and
+`Quality job did not complete all required stages`. Dart formatting, Flutter
+analysis and the entire root suite therefore have **no** result at this
+source, and this is not a formatting or analyzer finding.
+
+The same root already occurred at superseded source
+`6ebe5e7c224324aba2bab8ee1e7c558212bd5dc1`, quality run `47020725043`,
+core-bound job `143961441061`, at `02:38:52.4297261Z`. It is the same one-line
+reason and the same fail-closed cascade, so it is a repeated condition rather
+than a new random failure. Old installers `47020724867` completed `cancelled`
+with its mobile targets cancelled or failed; old native `47020724794` was
+cancelled by the coordinator to release the queue. Neither supplies
+acceptance.
+
+### Source change and its new helper evidence
+
+`3970a86` touches three files: `.trellis/spec/backend/github-app-builds.md`,
+`tool/ci/package_installer.py` (+35/−17 region) and
+`tool/ci/test_package_installer.py` (+74). The helper change makes OHOS
+identity read the effective Flutter package version instead of requiring the
+literal `AppScope` `versionCode` `1000000`, and makes the HAP mismatch
+diagnostic print expected and observed values.
+
+Hosted macOS Cloud job `143969834568` passes and its log shows the new
+regressions executing green:
+
+```text
+test_hap_and_real_app_use_source_identity_and_exact_nested_runtime_bytes ... ok
+test_hap_identity_mismatches_report_expected_and_observed ... ok
+test_ohos_version_code_uses_flutter_numeric_minimum ... ok
+test_pack_info_empty_and_semantic_mismatches_fail ... ok
+Ran 212 tests in 10.288s
+OK
+```
+
+The native/helper stage in the same job ran `Ran 291 tests in 55.212s`. This
+proves the repair and its regressions execute on a hosted runner. It does
+**not** prove a fixed OHOS package: the installer target never reached
+packaging at this source, so true HAP+APP validation, `pack.info` identity,
+the unsigned package uploads and all seven installer targets remain
+unestablished.
+
+### Boundaries
+
+PR #1 is still OPEN and its mutable base projection still disagrees with the
+built merge. Acceptance from `95ff532` is not carried over. The remaining
+required result is a fresh PR event whose `pull_requests[0].base.sha` equals
+the base parent of the merge GitHub actually builds, followed by green Cloud,
+quality, native and all seven installers at that event. No selector, workflow,
+source or Git change, no workflow rerun or cancellation, no artifact download
+and no local check was performed by this watcher; only this file was edited
+and the user's untracked `icon/` was preserved.
+
+## PR #2 — same head 3970a86, fresh event base bed35295
+
+### Two distinct events on one head, kept separate
+
+PR #1 was closed without merge at `2026-12-03T03:02:42Z` (`mergedAt: null`).
+PR #2 was opened from the same branch and the same head
+`3970a86e7f820348864d6418f01cf55c8338beda` against `main`. Both PRs execute
+the same head but **different merges**, so this record must not be collapsed
+by head SHA:
+
+| Event | PR | Merge commit | Ordered merge parents | `pull_requests[0].base.sha` | Consistent |
+| --- | --- | --- | --- | --- | --- |
+| first | #1 (closed, unmerged) | 1865261c07bdf454e23c106570ec31955976ad2a | bed352954271d43ae7121e5a5dd9a71fb4f77ff7, 3970a86e7f820348864d6418f01cf55c8338beda | 87179759f7ec9c0dfd958d5d318499d31d5f6f1f | no |
+| second | #2 (open) | 89efffdc6dd6b64efeb45a6ebe4057de65f8f849 | bed352954271d43ae7121e5a5dd9a71fb4f77ff7, 3970a86e7f820348864d6418f01cf55c8338beda | bed352954271d43ae7121e5a5dd9a71fb4f77ff7 | yes |
+
+This is the exact defect the selector rejected: at the first event the REST
+base projection was the pre-docs ancestor `87179759`, while GitHub built the
+merge against the newer main tip `bed35295`. The selector compared the
+immutable merge parents with that stale projection and rejected, correctly.
+At PR #2 the projection equals the first parent, so the same strict contract
+now accepts. No selector code changed between the events; only the PR
+event identity did.
+
+### PR #2 runs at 03:02:51Z
+
+All four are `pull_request`, attempt 1, head `3970a86...`, and API
+`pull_requests[0]` bound to `#2: bed35295 -> 3970a86`:
+
+| Workflow | Run ID | State at 03:07Z |
+| --- | --- | --- |
+| Cloud checks | 47024576445 | queued; Windows job 143974216155 success, macOS 143974216244 in progress, Ubuntu 143974216110 and policy 143974215888 queued |
+| Application quality | 47024576441 | queued; core-bound 143974215775 and helper 143974216629 both queued |
+| App installers | 47024576977 | queued; all three orchestration jobs success and all seven targets created |
+| Native runtime | 47024576727 | queued; single job `Shared Linux x64 MIR data` 143974216310 |
+
+Native PR concurrency is keyed by the PR ref, so `47024576727` is the only
+permitted producer for PR #2 consumers. Terminal results for PR #1 runs
+cannot be substituted. PR #1 runs at this point: Cloud `47023231284`
+completed **success**, but its event is inconsistent and it is not acceptance;
+Installers `47023231254` completed **cancelled**; Native `47023231282`
+completed **cancelled**; Quality `47023231222` already completed **failure**
+with the parent-mismatch root recorded above.
+
+### Installer targets actually created for PR #2
+
+| Target | Job ID | State at 03:07Z |
+| --- | --- | --- |
+| ohos/arm64 | 143976095600 | queued |
+| windows/x64 | 143976095607 | in progress |
+| macos/arm64 | 143976095617 | queued |
+| android/arm64-x64 | 143976095630 | queued |
+| macos/x64 | 143976095663 | queued |
+| linux/x64 | 143976095669 | queued |
+| ios/arm64 | 143976095760 | queued |
+
+No target has produced a package yet. True OHOS HAP+APP validation,
+`pack.info` identity, unsigned package upload and Android/iOS package results
+remain unestablished for this event. The installer and Cloud 212-test helper
+suites already passed with the OHOS version-code regressions, but those are
+helper evidence and do not establish the packaged products.
+
+### Milestone — selector accepts PR #2 and three desktop packages verify
+
+Quality helper job `143974216629` completed **success** on this event. Its
+discovery pattern is narrower than the other stages: `app-quality.yml` runs
+`python -m unittest discover -s tool/ci -p 'test_app_quality.py'`, so this job
+executes only the quality suite and its hosted log reports `Ran 101 tests in
+1.130s`. The 212-test figure belongs to the installer and Cloud helper stages
+(`-p 'test_*.py'`), not to this job. The quality helper log also confirms the
+PR #2 merge checkout:
+
+```text
+2026-12-03T03:06:57.0884079Z HEAD is now at 89efffd Merge 3970a86e7f820348864d6418f01cf55c8338beda into bed352954271d43ae7121e5a5dd9a71fb4f77ff7
+```
+
+The 212-test suite and its OHOS version-code regressions belong to installer
+orchestration jobs `143974217161` (Ubuntu, `Ran 212 tests in 1.548s`),
+`143974217496` (macOS, `15.510s`) and `143974217612` (Windows, `14.449s`).
+Those three jobs are where `test_package_installer.py` and
+`test_runtime_source.py` actually execute, and all three are success.
+
+The `Runtime source: ... rejected` lines in that log belong to the negative
+regressions (`test_mutable_pr_projection_is_only_a_consistency_check`,
+`test_pending_matching_producer_waits_then_returns_successful_exact_run`,
+fork/repository rejections), not to this event's own selection.
+
+Core-bound job `143974215775` changed behaviour measurably. At the first event
+step 11 rejected in about 90 seconds; here it stayed `in_progress` past 03:22Z
+without any rejection line, which is the expected wait behaviour when a
+matching producer exists but is unfinished. It then had no completed
+log blob yet, so no selection line is quoted. The ordered-parents check that
+failed at `1865261` therefore no longer fails at `89efffd`; the remaining
+blocker is the unfinished PR #2 producer, not the event identity.
+
+Windows job `143976095607` completed **success** at `03:12:09Z`; Linux
+`143976095669` success at `03:15:32Z`; macOS x64 `143976095663` success at
+`03:17:56Z`. All three passed steps 20 `Package and verify installer`
+and 22 `Upload reports and verified packages`. Uploaded archives:
+
+| Installer | Job ID | Artifact | Artifact ID | Bytes | Created |
+| --- | --- | --- | --- | --- | --- |
+| windows/x64 | 143976095607 | app-installer-windows-x64 | 15681760855 | 18,847,629 | 03:11:56Z |
+| linux/x64 | 143976095669 | app-installer-linux-x64 | 15680319176 | 24,082,297 | 03:15:25Z |
+| macos/x64 | 143976095663 | app-installer-macos-x64 | 15680294584 | 19,226,111 | 03:17:38Z |
+
+These are this event's own desktop package passes. macOS ARM64, Android,
+iOS and OHOS remain queued, and the OHOS target is at step 15 producer
+selection. No HAP/APP package exists yet for PR #2.
+
+Native producer `47024576727` now has its shared MIR job `143974216310`
+**success** and all five platform jobs created: `ios-arm64` 143978061842 in
+progress, with `ohos-x64` 143978061821, `android-x64` 143978061847,
+`ohos-arm64` 143978061849 and `android-arm64` 143978061892 queued. This run
+is the only permitted producer for PR #2 consumers.
+
+### Continuation ledger — PR #2 identity and run map
+
+Resume state for a restarted watcher. Identity: PR #2, head
+`3970a86e7f820348864d6418f01cf55c8338beda`, event base
+`bed352954271d43ae7121e5a5dd9a71fb4f77ff7`, merge
+`89efffdc6dd6b64efeb45a6ebe4057de65f8f849` with ordered parents
+`[bed35295, 3970a86]`. PR #1 is closed unmerged with merge `1865261...` and
+must stay a separate record.
+
+| Role | Run ID | Job IDs | State at last check |
+| --- | --- | --- | --- |
+| Cloud | 47024576445 | policy 143974215888, Ubuntu 143974216110, Windows 143974216155, macOS 143974216244 | Windows and macOS success; Ubuntu and policy queued |
+| Quality | 47024576441 | core-bound 143974215775, helper 143974216629 | helper success (`Ran 101 tests`); core-bound at step 11, no rejection |
+| Installers | 47024576977 | orchestration 143974217161/143974217496/143974217612; windows 143976095607, linux 143976095669, macos x64 143976095663, macos arm64 143976095617, android 143976095630, ios 143976095760, ohos 143976095600 | Windows, Linux, macOS x64 success; android and OHOS in progress; macOS ARM64 and iOS queued |
+| Native producer | 47024576727 | guest 143974216310, ohos-x64 143978061821, android-x64 143978061847, ios 143978061842, ohos-arm64 143978061849, android-arm64 143978061892 | guest success, ohos-x64 success, android-x64 success; iOS, OHOS ARM64 and Android ARM64 in progress |
+
+### Final producer and quality milestone — 2026-12-03 04:26 UTC
+
+All four PR #2 runs are bound to head
+`3970a86e7f820348864d6418f01cf55c8338beda`, event base
+`bed352954271d43ae7121e5a5dd9a71fb4f77ff7`, and exact tested merge
+`89efffdc6dd6b64efeb45a6ebe4057de65f8f849` with ordered parents
+`[bed352954271d43ae7121e5a5dd9a71fb4f77ff7,
+3970a86e7f820348864d6418f01cf55c8338beda]`. PR #1 merge
+`1865261c07bdf454e23c106570ec31955976ad2a` remains excluded.
+
+Cloud checks `47024576445` completed **success**. All three Python contracts
+jobs (`143974216110`, `143974216155`, `143974216244`) and source/workflow
+policy job `143974215888` passed.
+
+Quality `47024576441` completed **success**. Helper contracts job
+`143974216629` passed 101 tests. Core-bound job `143974215775` selected both
+exact-input OHOS runtime archives from the sole permitted PR #2 native producer
+`47024576727`; downloaded producer artifact IDs `15684276684` and
+`15683261417`, verified their payloads, then installed the inputs for packaged
+manifest tests. The hosted job passed formatting (46 files, 0 changed), Flutter
+analysis (no issues), and the full root test suite (334 passed, 20 skipped, 0
+failed; 354 completed; no errors or unfinished tests). Quality report artifact
+`application-quality-linux-x64` ID `15684663012` uploaded successfully.
+
+Native runtime `47024576727` completed **success** with all six jobs successful:
+shared MIR `143974216310`, OHOS x64 `143978061821`, iOS ARM64 `143978061842`,
+Android x64 `143978061847`, OHOS ARM64 `143978061849`, Android ARM64
+`143978061892`. It is the only producer identity consumed for PR #2 quality and
+installer jobs.
+
+### Installer matrix complete — one OHOS packaging verification failure
+
+App installers `47024576977` completed **failure** because one matrix job failed.
+All three orchestration contracts passed: Ubuntu `143974217161`, macOS
+`143974217496`, Windows `143974217612`. Six of seven platform jobs passed and
+uploaded their verified installer artifacts:
+
+| Target | Job ID | Conclusion | Installer artifact | Artifact ID | Bytes |
+| --- | --- | --- | --- | --- | --- |
+| windows/x64 | 143976095607 | success | app-installer-windows-x64 | 15681760855 | 18,847,629 |
+| linux/x64 | 143976095669 | success | app-installer-linux-x64 | 15680319176 | 24,082,297 |
+| macos/x64 | 143976095663 | success | app-installer-macos-x64 | 15680294584 | 19,226,111 |
+| macos/arm64 | 143976095617 | success | app-installer-macos-arm64 | 15685607766 | 17,836,792 |
+| android/arm64-x64 | 143976095630 | success | app-installer-android-arm64-x64 | 15685334979 | 196,973,094 |
+| ios/arm64 | 143976095760 | success | app-installer-ios-arm64 | 15686260719 | 92,740,015 |
+| ohos/arm64 | 143976095600 | failure | app-installer-ohos-arm64 diagnostics/report only | 15685882446 | 786,270 |
+
+The OHOS job checked out exact PR #2 merge `89efffdc6dd6b64efeb45a6ebe4057de65f8f849`.
+It selected and installed native runtime run `47024576727` and built
+`build/ohos/hap/entry-default-unsigned.hap` at 359.3 MB. Hvigor `assembleApp`
+completed `BUILD SUCCESSFUL` at `04:30:16.260Z`. The first root failure occurred
+in step 20, `Package and verify installer`, when `package_installer.py` reported
+at `04:30:30.623Z`:
+
+```text
+OHOS APP nested HAP size differs from the separately recorded HAP
+```
+
+The failure is at the package-content consistency check between the HAP nested
+inside the assembled APP and the separately recorded HAP. HAP build and APP
+assembly succeeded; package verification did not. The uploaded 786,270-byte
+artifact is the failed job's diagnostic/report output, not a verified HAP/APP
+installer. No OHOS package acceptance, signing or device-installation pass is
+claimed. Other six targets remain successful. No artifact was downloaded and
+no rerun, cancellation, control operation or Git write was performed.
+
+### Final PR #2 continuation ledger
+
+| Role | Run ID | Final state | Evidence |
+| --- | --- | --- | --- |
+| Cloud | 47024576445 | completed / success | Ubuntu 143974216110, Windows 143974216155, macOS 143974216244, policy 143974215888 all success |
+| Quality | 47024576441 | completed / success | Core-bound 143974215775 and helper 143974216629 success; full root suite passed |
+| Installers | 47024576977 | completed / failure | Three orchestration jobs success; six targets success; OHOS 143976095600 failed package verification |
+| Native producer | 47024576727 | completed / success | Shared MIR plus all five target jobs success |
+
+Only `ci-results.md` was edited by this watcher. The source remained frozen at
+head `3970a86e7f820348864d6418f01cf55c8338beda`; main publication, repair
+assignment and any rerun remain with the coordinator.
+
+## New main and PR #3 events — SHA 5042d4c and native checkout fix
+
+### Event identity checkpoint — 2026-12-03 06:18 UTC
+
+The coordinator published README-only commits on `main`; the new main tip is
+`5042d4c7cdcf5aa81be73c54d3cd585cdd4dc169`, parent
+`9ab2ead3d8bfd37e7b5d193fa4e1d2a1cc933a4e`. Main push runs are Cloud checks
+`47047357083` and Application quality `47047357035`, both event `push`, created
+`2026-12-03T06:05:16Z`, API head exactly `5042d4c...`. They are separate from
+PR #2 and its OHOS package verification failure.
+
+The separate native-only branch `ci/native-pr-checkout-20261203` is PR #3, open,
+head `6bc7676fafe07956e9d126972c25d0c72ef0d35b`, base `main` at
+`5042d4c7cdcf5aa81be73c54d3cd585cdd4dc169`. The actual PR merge checkout is
+`dc992a126aebf31d073f73df5edf9a38ba2d8c0c`, ordered parents
+`[5042d4c7cdcf5aa81be73c54d3cd585cdd4dc169,
+6bc7676fafe07956e9d126972c25d0c72ef0d35b]`. PR REST metadata and all PR run
+records bind #3 to this base/head pair. PR #3 runs, event `pull_request`,
+created `2026-12-03T06:07:57Z`: Cloud `47047695396`, Application quality
+`47047695429`, Native runtime `47047695413`. No installer workflow run was
+created for these events at the time of this checkpoint.
+
+### Hosted job checkpoint
+
+| Event / workflow | Run ID | Job ID | State at 06:18 UTC | Evidence |
+| --- | --- | --- | --- | --- |
+| main push / Cloud checks | 47047357083 | policy 144050333386 | success | Source, workflow and portability policy completed |
+| main push / Cloud checks | 47047357083 | Windows 144050333573 | success | Python contracts completed; 291 native/helper tests OK (skipped=1), 183 application-helper tests OK (skipped=1) |
+| main push / Cloud checks | 47047357083 | Ubuntu 144050333631; macOS 144050333801 | queued | No result yet |
+| main push / Application quality | 47047357035 | core 144050332809; helper 144050333224 | queued | No quality result yet |
+| PR #3 / Cloud checks | 47047695396 | Ubuntu 144051464159 | success | Python contracts completed; 291 native/helper tests OK (skipped=3), 183 application-helper tests OK (skipped=3); checkout log identifies merge `dc992a1` |
+| PR #3 / Cloud checks | 47047695396 | Windows 144051464184 | success | Python contracts completed; 291 native/helper tests OK (skipped=1), 183 application-helper tests OK (skipped=1); checkout log identifies merge `dc992a1` |
+| PR #3 / Cloud checks | 47047695396 | macOS 144051463882 | queued | No result yet |
+| PR #3 / Cloud checks | 47047695396 | policy 144051464298 | completed / success | Checkout log confirms merge `dc992a126aebf31d073f73df5edf9a38ba2d8c0c` |
+| PR #3 / Application quality | 47047695429 | core 144051463758; helper 144051464069 | queued | No quality result yet |
+| PR #3 / Native runtime | 47047695413 | shared guest 144051464016 | success | Five platform jobs now scheduled and queued: Android ARM64 144056817150, OHOS ARM64 144056817154, OHOS x64 144056817196, iOS ARM64 144056817209, Android x64 144056817217 |
+
+The successful helper contracts are not full quality or application validation.
+No PR #3 native platform result or final workflow conclusion is established at
+this checkpoint. No workflow control, rerun, cancellation, artifact download,
+local check or Git write was performed. Only this report file is within watcher
+ownership; implementation and tests remain with P5 and the coordinator.
+
+### Updated hosted checkpoint — 2026-12-03 06:23 UTC
+
+Main push Cloud Ubuntu `144050333631` completed **success** at `06:22:27Z`;
+its log reports 291 native/helper tests (`OK`, skipped=3) and 183 application
+helper tests (`OK`, skipped=3). Main Windows `144050333573` and source policy
+`144050333386` remain success. Main Cloud macOS `144050333801` remains queued.
+Main quality core job `144050332809` is active at step 13, `Verify full producer
+payloads and install asset bytes only`; quality helper `144050333224` remains
+queued. No conclusion or producer selection is inferred from the active step.
+
+PR #3 Cloud source-policy job `144051464298` completed **success** at
+`06:19:39Z`; its checkout log confirms merge `dc992a126aebf31d073f73df5edf9a38ba2d8c0c`.
+Ubuntu `144051464159` and Windows `144051464184` remain success. Their native
+and application helper suites passed (291 / 183 tests; Ubuntu skipped=3,
+Windows skipped=1). PR Cloud macOS `144051463882` remains queued.
+
+PR #3 Native `47047695413` has completed shared Linux x64 MIR job
+`144051464016` successfully. Five native platform jobs are scheduled:
+`144056817150` Android ARM64, `144056817154` OHOS ARM64,
+`144056817196` OHOS x64, `144056817209` iOS ARM64, and `144056817217` Android
+x64. All were queued at the latest metadata read. PR #3 Quality core
+`144051463758` and helper `144051464069` remain queued. All runs continue to
+report exact PR #3 head/base identities; PR #2 OHOS failure remains historical
+and separate.
+
+| Run | Latest state | Active/queued jobs |
+| --- | --- | --- |
+| Main Cloud `47047357083` | queued; policy, Windows and Ubuntu success | macOS `144050333801` queued |
+| Main Quality `47047357035` | in progress | core `144050332809` step 13; helper `144050333224` queued |
+| PR #3 Cloud `47047695396` | queued; policy, Ubuntu and Windows success | macOS `144051463882` queued |
+| PR #3 Quality `47047695429` | queued | core `144051463758`, helper `144051464069` queued |
+| PR #3 Native `47047695413` | in progress | shared guest success; five platform jobs queued |
+
+These remain intermediate results, not workflow-wide acceptance. No artifacts
+were downloaded and no workflow controls or local validation were performed.
+
+### Finalized main quality and refreshed PR #3 checkpoint — 2026-12-03 06:43 UTC
+
+Main quality run `47047357035` is completed **success**. Core-bound job
+`144050332809` selected producer run `45894657258`, whose push-event head was
+`a07511394cfc8a8079e226e37468c571b9d0ed1e`; it consumed exact OHOS asset
+archives `15155258958` and `15155143780`. The hosted quality stages passed:
+Dart format checked 46 files with 0 changed, Flutter analysis reported no
+issues, and the full root test protocol completed 354 tests (334 passed,
+20 skipped, 0 failed; no missing suites or unfinished tests). Quality report
+artifact `application-quality-linux-x64` ID `15692172049` uploaded. Quality
+helper job `144050333224` passed 101 tests. This establishes the configured
+main quality result for head `5042d4c...`; the producer itself is a distinct,
+older push run and is recorded as such, not relabeled as the current main head.
+
+Main Cloud run `47047357083` remains queued overall. Source policy
+`144050333386`, Windows `144050333573`, and Ubuntu `144050333631` passed;
+Ubuntu ran 291 native/helper tests (skipped=3) and 183 application helper
+tests (skipped=3). macOS job `144050333801` is still queued, so Cloud checks do
+not yet have a workflow-wide conclusion.
+
+PR #3 Cloud run `47047695396` completed **success**. Ubuntu `144051464159`,
+Windows `144051464184`, macOS `144051463882`, and source policy `144051464298`
+all passed. The Ubuntu/macOS helper suites each ran 291 native/helper tests
+(skipped=3) and 183 application helper tests (skipped=3); Windows ran 291 and
+183 (skipped=1 each). Hosted checkout and policy logs identify exact merge
+`dc992a126aebf31d073f73df5edf9a38ba2d8c0c` for PR #3 head
+`6bc7676fafe07956e9d126972c25d0c72ef0d35b`, base
+`5042d4c7cdcf5aa81be73c54d3cd585cdd4dc169`.
+
+PR #3 quality run `47047695429` completed **failure**. Helper job
+`144051464069` passed 101 tests. Core job `144051463758` checked out the exact
+PR #3 merge, then first failed at step 11 (`Select exact-input OHOS assets for
+packaged-manifest tests`) at `06:27:28Z`:
+
+```text
+No unexpired exact-input OHOS asset archives for both root-test targets
+```
+
+Steps 15–18 (format, analysis, root tests, and finalize) then failed closed
+because quality preparation did not complete. Formatting, analysis and root
+tests did not execute. This is a missing matching PR #3 native producer-input
+result at selection time, not an observed application format/analyzer/test
+failure. The earlier PR #2 OHOS installer package-verification failure remains
+a separate historical result.
+
+PR #3 native run `47047695413` remains **in progress**. Shared guest job
+`144051464016` succeeded. Latest observed platform job states:
+
+| Target | Job ID | State | Active step |
+| --- | --- | --- | --- |
+| Android ARM64 | 144056817150 | in progress | 8, Build compiler, adapter and runtime package |
+| OHOS ARM64 | 144056817154 | in progress | 6, Install verified OpenHarmony SDK |
+| OHOS x64 | 144056817196 | in progress | 8, Build compiler, adapter and runtime package |
+| iOS ARM64 | 144056817209 | in progress | 8, Build compiler, adapter and runtime package |
+| Android x64 | 144056817217 | in progress | 8, Build compiler, adapter and runtime package |
+
+The PR #3 native producer remains the only run eligible for same-event native
+consumers. No platform has a terminal result at this checkpoint. No reruns,
+cancellations, workflow controls, artifact downloads, local checks or Git writes
+were performed. `ci-results.md` remains the watcher's only edited file.
+
+### Live update — 2026-12-03 06:47 UTC
+
+Main Cloud macOS job `144050333801` is now active at step 7, `Application
+helper suites when committed`; the main Cloud run remains in progress. PR #3
+Native Android ARM64 job `144056817150` completed success at `06:46:18Z`,
+including build and runtime upload. OHOS ARM64 `144056817154`, OHOS x64
+`144056817196`, iOS ARM64 `144056817209`, and Android x64 `144056817217` remain
+in progress at their respective SDK/build steps. No PR #3 native workflow
+conclusion yet.
+
+
+
+### PR #3 updated-head recovery checkpoint — 2026-12-03 07:46 UTC
+
+PR #3 is open at head `df5eed3282eb2db73fe14144a22c46e5c25e0bed`, based on
+main `5042d4c7cdcf5aa81be73c54d3cd585cdd4dc169`. GitHub advertises merge
+`87afd16b82e42810a4357fdabd7aa8002b9a4d3f`; its ordered parents are base then
+updated head. New `pull_request` event runs report that exact head: Native
+`47057652851`, Cloud `47057652665`, and Application quality `47057652634`.
+The previous head `6bc7676fafe07956e9d126972c25d0c72ef0d35b` is superseded;
+its producer run is not acceptance evidence for this updated head.
+
+Cloud run `47057652665` completed **success**. Source-policy job
+`144084958289`, Ubuntu contracts `144084958734`, Windows contracts
+`144084958700`, and macOS contracts `144084958829` all passed. Quality helper
+job `144084957967` passed. Quality core job `144084957683` remains in progress
+at step 11, `Select exact-input OHOS assets for packaged-manifest tests`; no
+selection outcome or quality workflow conclusion is established yet.
+
+Native run `47057652851` has completed shared guest job `144090030902`
+successfully. Five platform jobs are queued: OHOS x64 `144094943270`, Android
+ARM64 `144094943296`, iOS ARM64 `144094943317`, Android x64 `144094943359`, and
+OHOS ARM64 `144094943447`. No platform build result or native workflow
+conclusion is established yet.
+
+After confirming old Native run `47047695413` belonged to superseded head
+`6bc7676fafe07956e9d126972c25d0c72ef0d35b`, the coordinator requested its
+cancellation to release capacity for the new event. GitHub reports the old
+run cancelled at `07:35:29Z`; old iOS ARM64 job `144056817209` was cancelled
+during its build step. This is superseded-head recovery, not a source failure
+or a result for `df5eed3`. The watcher issued no workflow controls. No
+artifacts were downloaded and no local checks or Git writes were performed;
+this report remains the watcher's only edited file.
+### PR #3 final hosted acceptance — 2026-12-03 10:06 UTC
+
+PR #3 head `df5eed3282eb2db73fe14144a22c46e5c25e0bed` was tested on base
+`5042d4c7cdcf5aa81be73c54d3cd585cdd4dc169`. GitHub's advertised test merge
+`87afd16b82e42810a4357fdabd7aa8002b9a4d3f` has the ordered parents
+`5042d4c7cdcf5aa81be73c54d3cd585cdd4dc169`, then
+`df5eed3282eb2db73fe14144a22c46e5c25e0bed`. The Cloud policy checkout, quality
+core checkout, and both OHOS native job checkouts independently logged this
+same merge SHA. The three `pull_request` runs all bind the exact head and base:
+
+| Workflow | Run | Conclusion | Completion |
+| --- | ---: | --- | --- |
+| Cloud checks | `47057652665` | success | `07:44:06Z` |
+| Native runtime | `47057652851` | success | `09:27:41Z` |
+| Application quality | `47057652634` | success | `09:29:29Z` |
+
+Cloud jobs all passed: source/policy `144084958289`, Ubuntu contracts
+`144084958734`, Windows contracts `144084958700`, and macOS contracts
+`144084958829`. Quality helper contracts `144084957967` passed all 101 tests.
+Quality core job `144084957683` selected the same-event Native run
+`47057652851` (`QUALITY_ASSET_RUN_ID`), downloaded and verified exact OHOS
+archives `15699492878` (ARM64, SHA-256
+`8683d3d72784db1f7abd521a50a2f8c88c236ba0d5a269a565d7e28e1b8e8766`) and
+`15698289354` (x64, SHA-256
+`e67564038326ff7034f7071e0aa5a1fb3186b2f07f4e5848d1ce07f441d39107`). The
+hosted quality stages passed: Dart format checked 46 files with 0 changes,
+Flutter analysis reported no issues, and the complete root test protocol
+reported 334 passed, 20 skipped, 0 failed, no missing suites, and no unfinished
+IDs. Quality report artifact `application-quality-linux-x64` ID
+`15704645890`, SHA-256
+`6712b22fe1028f2cd4c6447faa1ce29675b00685f6f3221537b942aa5512701b`.
+
+All six Native jobs succeeded: shared guest `144090030902`, OHOS x64
+`144094943270`, Android ARM64 `144094943296`, iOS ARM64 `144094943317`,
+Android x64 `144094943359`, and OHOS ARM64 `144094943447`. The OHOS runtime
+archives are the exact artifacts consumed above. This establishes PR #3's
+hosted CI acceptance for the tested merge and head. The earlier PR #2 OHOS
+installer package-verification failure remains a separate historical event;
+it is not attributed to this PR #3 head.
+
+After these green results, GitHub reports PR #3 closed and main at merge commit
+`0d3c6f9bbaf87825feda8e1ba3f38fc833d63a20`. The merge commit has ordered
+parents `5042d4c7cdcf5aa81be73c54d3cd585cdd4dc169` and
+`df5eed3282eb2db73fe14144a22c46e5c25e0bed`. This entry is the final PR #3
+watcher update. No workflow controls, artifact downloads, local checks or Git
+writes were performed by the watcher.
