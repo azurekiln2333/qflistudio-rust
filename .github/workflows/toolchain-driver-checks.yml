@@ -1,0 +1,137 @@
+name: Toolchain driver checks
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/toolchain-driver-checks.yml'
+      - 'native/**'
+      - 'scripts/**'
+      - 'tool/ci/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: toolchain-driver-checks-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  PYTHONDONTWRITEBYTECODE: '1'
+  PYTHONUNBUFFERED: '1'
+
+jobs:
+  parser-bootstrap:
+    name: Hosted parser bootstrap
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify workflow source checkout
+        run: |
+          test "$GITHUB_ACTIONS" = true
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Require parser and helper suites
+        run: |
+          python - <<'PY'
+          import json, os, shutil
+          from pathlib import Path
+          results = Path(os.environ['RUNNER_TEMP']) / 'qfli-toolchain-driver-results'
+          results.mkdir()
+          source = {key: os.environ[key] for key in (
+              'GITHUB_REPOSITORY', 'GITHUB_SHA', 'GITHUB_REF', 'GITHUB_EVENT_NAME',
+              'GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT')}
+          (results / 'source.json').write_text(json.dumps(source, indent=2) + '\n')
+          required = (
+              'native/toolchain_driver/Cargo.toml', 'native/toolchain_driver/src/lib.rs',
+              'native/toolchain_driver/src/request.rs', 'native/miri_adapter/Cargo.lock',
+              'scripts/ci_native_runtime.py', 'scripts/miri_build_support.py',
+              'scripts/toolchain_driver_build.py', 'scripts/test_toolchain_driver_build.py')
+          missing = [name for name in required if not Path(name).is_file()]
+          if missing:
+              raise SystemExit(f'Missing mandatory parser/bootstrap source: {missing}')
+          for name in ('rustup', 'cc'):
+              if not shutil.which(name):
+                  raise SystemExit(f'Missing hosted parser prerequisite: {name}')
+          PY
+      - name: Run driver helper regressions
+        run: |
+          set -o pipefail
+          python -m unittest discover -s scripts -p test_toolchain_driver_build.py -v 2>&1 | tee "$RUNNER_TEMP/qfli-toolchain-driver-results/helper-tests.log"
+      - name: Generate candidate lock and run real offline parser tests
+        run: |
+          set -o pipefail
+          python - <<'PY' 2>&1 | tee "$RUNNER_TEMP/qfli-toolchain-driver-results/parser-bootstrap.log"
+          import hashlib, json, os, shutil, sys
+          from pathlib import Path
+          sys.path.insert(0, 'scripts')
+          from ci_native_runtime import Runner
+          from toolchain_driver_build import command_environment
+
+          temporary = Path(os.environ['RUNNER_TEMP'])
+          results = temporary / 'qfli-toolchain-driver-results'
+          runner = Runner(temporary / 'qfli-driver-toolchain', results)
+          toolchain = runner.toolchain('x86_64-unknown-linux-gnu', reference=False)
+          runner.run('compiler-identity', [toolchain / 'bin/rustc', '-vV'])
+          work = temporary / 'qfli-driver-parser'
+          runner.run('prepare-lock', [sys.executable, 'scripts/toolchain_driver_build.py',
+              'prepare-lock', '--toolchain', toolchain, '--work-root', work])
+          lock = work / 'source/Cargo.lock'
+          lock_bytes = lock.read_bytes()
+          shutil.copyfile(lock, results / 'Cargo.lock')
+          environment = command_environment(work, toolchain)
+          environment['LD_LIBRARY_PATH'] = runner.env['LD_LIBRARY_PATH']
+          cargo = [toolchain / 'bin/cargo', 'test', '--lib', '--locked', '--offline',
+                   '--manifest-path', work / 'source/Cargo.toml']
+          runner.run('parser-test-list', cargo + ['--', '--list', '--format', 'terse'],
+                     env=environment)
+          listed = (runner.logs / 'parser-test-list.log').read_text(encoding='utf-8')
+          tests = [line.removesuffix(': test') for line in listed.splitlines()
+                   if line.startswith('request::tests::') and line.endswith(': test')]
+          if not tests:
+              raise SystemExit('Mandatory parser unit tests were not discovered')
+          runner.run('parser-tests', cargo + ['--', '--include-ignored', '--nocapture'],
+                     env=environment)
+          if lock.read_bytes() != lock_bytes:
+              raise SystemExit('Locked offline parser tests changed the candidate lock')
+          result = {
+              'status': 'parser_bootstrap_passed_not_release_gate',
+              'sourceCommit': os.environ['GITHUB_SHA'],
+              'runId': os.environ['GITHUB_RUN_ID'],
+              'runAttempt': os.environ['GITHUB_RUN_ATTEMPT'],
+              'candidateCargoLockSha256': hashlib.sha256(lock_bytes).hexdigest(),
+              'parserTestsDiscovered': tests,
+              'runtimeExecuted': False, 'deviceExecuted': False}
+          (results / 'parser-bootstrap.json').write_text(
+              json.dumps(result, indent=2) + '\n', encoding='utf-8')
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as summary:
+              summary.write(
+                  '### Hosted parser bootstrap\n\n'
+                  f"Source `{result['sourceCommit']}`, run `{result['runId']}`, "
+                  f"attempt `{result['runAttempt']}`.\n\n"
+                  f"Passed {len(tests)} discovered parser tests with `--lib --locked --offline`. "
+                  'Ignored tests were included. The generated candidate Cargo.lock is '
+                  'in the review markers and diagnostic artifact.\n\n'
+                  'This bootstrap uses a runner-generated candidate lock. Coordinator '
+                  'review and commit precede the final committed-lock release build gate. '
+                  'Native driver and device execution remain unverified.\n')
+          PY
+      - name: Retain parser logs and reviewable lock source
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: toolchain-driver-parser-diagnostics
+          path: ${{ runner.temp }}/qfli-toolchain-driver-results
+          if-no-files-found: error
+          retention-days: 14

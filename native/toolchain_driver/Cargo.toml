@@ -1,0 +1,20 @@
+[package]
+name = "qfli_toolchain_driver"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+# Reuse versions/checksums already recorded by native/miri_adapter/Cargo.lock.
+# Generate this standalone crate's lockfile on a GitHub-hosted runner only.
+[dependencies]
+serde = "=1.0.228"
+serde_json = { version = "=1.0.149", features = ["raw_value"] }
+libc = "=0.2.186"
+
+[profile.release]
+debug = 0
+strip = false
