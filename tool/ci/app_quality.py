@@ -735,47 +735,31 @@ def quality_runtime_inputs(args):
 
 
 def resolve_quality_assets(args, manifest):
-    """Select real producer archives for packaged-asset tests, never execution."""
+    """Delegate exact producer selection to the shared runtime resolver."""
     require_hosted_runner()
     bootstrap = verify_bootstrap(args)
     require(not manifest.get("prepared"), "Cannot replace prepared quality asset inputs")
     repository = bootstrap["source"]["repository"]
     expected = quality_runtime_inputs(args)
     explicit = getattr(args, "run_id", None) or os.environ.get("RUNTIME_RUN_ID", "")
-    if explicit:
-        require(re.fullmatch(r"[1-9][0-9]*", str(explicit)), "Asset runtime run ID must be positive")
-        candidates = [app.api_json(f"/repos/{repository}/actions/runs/{explicit}")]
-    else:
-        candidates = app.api_json(
-            f"/repos/{repository}/actions/workflows/native-runtime.yml/runs?branch=main&status=success&per_page=30"
-        ).get("workflow_runs", [])
-    failures = []
-    for candidate in candidates:
-        try:
-            selection = app.validate_runtime_run(candidate, repository, expected, QUALITY_ASSET_TARGETS)
-        except RuntimeError as error:
-            failures.append({"runId": candidate.get("id"), "reason": redact(str(error))[:2000]})
-            if explicit:
-                write_json(args.output / "reports/native-assets-rejections.json", failures)
-                raise
-            continue
-        manifest["nativeAssetInputs"] = {
-            **selection, "qualitySource": copy.deepcopy(bootstrap["source"]),
-            "targets": list(QUALITY_ASSET_TARGETS), "status": "selected_not_installed",
-            "scope": "packaged_asset_bytes_only", "nativeRuntimeExecuted": False,
-            "deviceExecuted": False,
-        }
-        write_json(args.output / "reports/native-assets-selection.json", manifest["nativeAssetInputs"])
-        app.output_value("run_id", selection["runId"])
-        app.output_value("artifact_ids", ",".join(str(row["id"]) for row in selection["artifacts"]))
-        return
-    write_json(args.output / "reports/native-assets-rejections.json", failures)
-    raise RuntimeError("No unexpired exact-input OHOS asset archives for both root-test targets")
+    selection = app.select_runtime_source(
+        repository, expected, QUALITY_ASSET_TARGETS, explicit,
+        args.output / "reports/native-assets-rejections.json", bootstrap["source"])
+    manifest["nativeAssetInputs"] = {
+        **selection, "qualitySource": copy.deepcopy(bootstrap["source"]),
+        "targets": list(QUALITY_ASSET_TARGETS), "status": "selected_not_installed",
+        "scope": "packaged_asset_bytes_only", "nativeRuntimeExecuted": False,
+        "deviceExecuted": False,
+    }
+    write_json(args.output / "reports/native-assets-selection.json", manifest["nativeAssetInputs"])
+    app.output_value("run_id", selection["runId"])
+    app.output_value("artifact_ids", ",".join(str(row["id"]) for row in selection["artifacts"]))
 
 
 def validate_quality_asset_selection(args, selection, bootstrap):
     require(isinstance(selection, dict) and selection.get("qualitySource") == bootstrap["source"],
             "Quality asset selection belongs to another source or run")
+    app.validate_runtime_selection_source(selection, bootstrap["source"])
     require(selection.get("targets") == list(QUALITY_ASSET_TARGETS)
             and selection.get("inputCompatibility") == {
                 "method": "exact_git_objects", "objects": quality_runtime_inputs(args)},

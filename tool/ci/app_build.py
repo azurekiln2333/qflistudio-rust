@@ -133,8 +133,8 @@ def initialize(args):
         "platform": args.platform, "arch": args.arch, "status": "incomplete",
         "stage": "init", "completedStages": [],
         "source": {"repository": os.environ["GITHUB_REPOSITORY"], "commit": source,
-                   "ref": os.environ.get("GITHUB_REF"), "runId": os.environ["GITHUB_RUN_ID"],
-                   "runAttempt": os.environ["GITHUB_RUN_ATTEMPT"]},
+                   "ref": os.environ.get("GITHUB_REF"), "event": os.environ.get("GITHUB_EVENT_NAME"),
+                   "runId": os.environ["GITHUB_RUN_ID"], "runAttempt": os.environ["GITHUB_RUN_ATTEMPT"]},
         "core": {"repository": CORE_REPOSITORY, "commit": os.environ.get("CORE_SHA"),
                  "checkoutDirectory": CORE_DIRECTORY, "packageName": "qfli_studio_core",
                  "sdkContract": SDK_CONTRACT, "compatibility": "not_verified"},
@@ -220,10 +220,120 @@ def api_json(path):
         time.sleep(3 * (attempt + 1))
 
 
+MAX_RUNTIME_EVENT_BYTES = 1024 * 1024
+RUNTIME_WAIT_SECONDS = 120 * 60
+RUNTIME_POLL_SECONDS = 30
+MAX_RUNTIME_REJECTIONS = 200
+
+
+def runtime_event():
+    """Read bounded runner event metadata, never a mutable PR API projection."""
+    name = os.environ.get("GITHUB_EVENT_PATH", "")
+    require(name, "Runtime PR selection requires GITHUB_EVENT_PATH")
+    path = Path(name)
+    require(path.is_file() and not path.is_symlink(), "Runtime event must be a regular file")
+    try:
+        with path.open("rb") as stream:
+            payload = stream.read(MAX_RUNTIME_EVENT_BYTES + 1)
+        require(len(payload) <= MAX_RUNTIME_EVENT_BYTES, "Runtime event exceeds metadata bound")
+        record = json.loads(payload)
+    except (OSError, ValueError, RecursionError):
+        raise RuntimeError("Runtime event is unreadable or invalid JSON") from None
+    require(isinstance(record, dict), "Runtime event must be a JSON object")
+    return record
+
+
+def runtime_source_context(repository, source=None, *, verify_merge=False):
+    """Bind the consumer manifest to this event; API proof is selection-only."""
+    require(isinstance(repository, str) and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository),
+            "Runtime repository is malformed")
+    current = {"repository": os.environ.get("GITHUB_REPOSITORY"), "commit": os.environ.get("GITHUB_SHA"),
+               "ref": os.environ.get("GITHUB_REF"), "event": os.environ.get("GITHUB_EVENT_NAME"),
+               "runId": os.environ.get("GITHUB_RUN_ID"),
+               "runAttempt": os.environ.get("GITHUB_RUN_ATTEMPT")}
+    require(isinstance(current["repository"], str) and current["repository"].lower() == repository.lower(),
+            "Runtime consumer repository differs from this workflow")
+    require(isinstance(current["commit"], str) and re.fullmatch(r"[0-9a-f]{40}", current["commit"])
+            and re.fullmatch(r"[1-9][0-9]*", str(current["runId"]))
+            and re.fullmatch(r"[1-9][0-9]*", str(current["runAttempt"])),
+            "Runtime consumer source/run identity is absent")
+    if source is not None:
+        require(isinstance(source, dict) and all(source.get(key) == current[key]
+                for key in ("repository", "commit", "ref", "event", "runId", "runAttempt")),
+                "Runtime consumer manifest source differs from this workflow event")
+    context = dict(current, repository=repository)
+    if current["event"] != "pull_request":
+        require(current["event"] in ("push", "workflow_dispatch") and current["ref"] == "refs/heads/main",
+                "Runtime consumer must be a main push/dispatch or same-repository PR merge")
+        return context
+    event = runtime_event()
+    pull = event.get("pull_request")
+    require(isinstance(pull, dict), "Runtime event lacks pull_request metadata")
+    number = event.get("number")
+    require(type(number) is int and number > 0 and pull.get("number") == number
+            and current["ref"] == f"refs/pull/{number}/merge", "Runtime PR number or merge ref differs")
+    event_repository = event.get("repository")
+    require(isinstance(event_repository, dict)
+            and event_repository.get("full_name", "").lower() == repository.lower(),
+            "Runtime PR event repository differs")
+    sides = {}
+    for side in ("base", "head"):
+        row = pull.get(side)
+        require(isinstance(row, dict) and isinstance(row.get("repo"), dict)
+                and row["repo"].get("full_name", "").lower() == repository.lower(),
+                "Runtime PR must have same-repository head and base, not a fork")
+        ref, commit = row.get("ref"), row.get("sha")
+        require(isinstance(ref, str) and ref and not ref.startswith("refs/")
+                and not any(character.isspace() or ord(character) < 32 for character in ref)
+                and isinstance(commit, str) and re.fullmatch(r"[0-9a-f]{40}", commit),
+                "Runtime PR head/base ref or SHA is malformed")
+        workflow_ref = os.environ.get("GITHUB_" + side.upper() + "_REF")
+        require(not workflow_ref or workflow_ref == ref, "Runtime PR head/base workflow ref differs")
+        sides[side] = {"repository": repository, "ref": ref, "sha": commit}
+    require(sides["base"]["ref"] == "main"
+            and os.environ.get("GITHUB_BASE_REF") == sides["base"]["ref"]
+            and os.environ.get("GITHUB_HEAD_REF") == sides["head"]["ref"],
+            "Runtime PR base/head workflow refs differ from event metadata")
+    parents = [sides["base"]["sha"], sides["head"]["sha"]]
+    context.update(pullRequest={"number": number, **sides}, mergeParents=parents)
+    if verify_merge:
+        merge = api_json(f"/repos/{repository}/git/commits/{current['commit']}")
+        require(merge.get("sha") == current["commit"] and isinstance(merge.get("parents"), list)
+                and [row.get("sha") for row in merge["parents"] if isinstance(row, dict)] == parents
+                and len(merge["parents"]) == 2,
+                "Runtime merge commit parents differ from current event base/head")
+    return context
+
+
+def runtime_source_binding(context):
+    method = "verified_pr_merge_parents" if context["event"] == "pull_request" else "exact_main_inputs"
+    return {"method": method, **context}
+
+
+def validate_runtime_selection_source(selection, source=None):
+    """Offline installation/check guard. Do not request metadata or read tokens."""
+    require(isinstance(selection, dict), "Runtime selection is absent")
+    repository = os.environ.get("GITHUB_REPOSITORY", "")
+    context = runtime_source_context(repository, source)
+    commit = selection.get("sourceCommit")
+    require(isinstance(commit, str) and re.fullmatch(r"[0-9a-f]{40}", commit),
+            "Runtime selected source commit is malformed")
+    binding = selection.get("sourceBinding")
+    if context["event"] == "pull_request":
+        require(binding == runtime_source_binding(context) and commit == context["commit"],
+                "Runtime PR source binding or merge source identity differs from current event")
+    elif binding is not None:
+        # An older successful main producer is allowed; its payload source SHA
+        # need not equal this consumer's SHA. Never accept a PR binding on main.
+        require(binding == runtime_source_binding(context), "Runtime main source binding differs")
+    return context
+
+
 def runtime_input_identity(repository, commit):
     record = api_json(f"/repos/{repository}/git/commits/{commit}")
     tree_sha = record.get("tree", {}).get("sha", "")
-    require(re.fullmatch(r"[0-9a-f]{40}", tree_sha), "Runtime commit has no immutable source tree")
+    require(record.get("sha") == commit and re.fullmatch(r"[0-9a-f]{40}", tree_sha),
+            "Runtime commit has no immutable source tree")
     tree = api_json(f"/repos/{repository}/git/trees/{tree_sha}")
     require(not tree.get("truncated"), "Truncated repository input tree")
     entries = {row["path"]: row for row in tree["tree"]}
@@ -234,6 +344,8 @@ def runtime_input_identity(repository, commit):
     record = api_json(f"/repos/{repository}/contents/{NATIVE_WORKFLOW}?ref={commit}")
     require(record.get("type") == "file", "Missing native workflow input")
     result[NATIVE_WORKFLOW] = record["sha"]
+    require(all(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}", value) for value in result.values()),
+            "Runtime input Git objects are malformed")
     return result
 
 
@@ -248,16 +360,52 @@ def runtime_artifacts(repository, run_id):
     raise RuntimeError("Runtime artifact metadata exceeds pagination bound")
 
 
-def validate_runtime_run(record, repository, expected_inputs, required):
-    require(record.get("status") == "completed" and record.get("conclusion") == "success",
-            "Runtime run must have completed successfully")
+def runtime_run_source(record, repository, context=None):
+    """Validate run identity before interpreting pending/terminal status."""
+    require(isinstance(record, dict), "Runtime run metadata is malformed")
     require(record.get("repository", {}).get("full_name", "").lower() == repository.lower()
             and record.get("head_repository", {}).get("full_name", "").lower() == repository.lower(),
             "Runtime run must originate from this repository, not a fork")
-    require(record.get("event") in ("push", "workflow_dispatch") and record.get("head_branch") == "main"
-            and record.get("path") == NATIVE_WORKFLOW, "Unexpected runtime workflow, event or branch")
+    require(record.get("path") == NATIVE_WORKFLOW, "Unexpected runtime workflow, event or branch")
     commit = record.get("head_sha", "")
-    require(re.fullmatch(r"[0-9a-f]{40}", commit), "Runtime source commit is absent")
+    require(isinstance(commit, str) and re.fullmatch(r"[0-9a-f]{40}", commit), "Runtime source commit is absent")
+    require(re.fullmatch(r"[1-9][0-9]*", str(record.get("id", "")))
+            and re.fullmatch(r"[1-9][0-9]*", str(record.get("run_attempt", ""))),
+            "Runtime run ID or attempt is malformed")
+    if context is None or context["event"] != "pull_request":
+        require(record.get("event") in ("push", "workflow_dispatch") and record.get("head_branch") == "main",
+                "Unexpected runtime workflow, event or branch")
+        return commit
+    pull = context["pullRequest"]
+    require(record.get("event") == "pull_request" and record.get("head_branch") == pull["head"]["ref"]
+            and commit == pull["head"]["sha"], "Runtime PR event, head ref or current head SHA differs")
+    projections = record.get("pull_requests")
+    require(isinstance(projections, list) and len(projections) == 1 and isinstance(projections[0], dict)
+            and projections[0].get("number") == pull["number"], "Runtime PR projection number differs")
+    # GitHub updates these projections when a PR changes. They can reject
+    # inconsistent metadata, but cannot prove an old run's checkout or parents.
+    for side in ("base", "head"):
+        row = projections[0].get(side, {})
+        repo = row.get("repo", {})
+        identity = repo.get("full_name") or repo.get("url")
+        require(row.get("ref") == pull[side]["ref"] and row.get("sha") == pull[side]["sha"]
+                and isinstance(identity, str) and identity.lower() in (
+                    repository.lower(), "https://api.github.com/repos/" + repository.lower()),
+                "Runtime PR projection head/base repository, ref or SHA differs")
+        if "full_name" in repo:
+            require(repo["full_name"].lower() == repository.lower(), "Runtime PR projection repository differs")
+        if "url" in repo:
+            require(repo["url"].lower() == "https://api.github.com/repos/" + repository.lower(),
+                    "Runtime PR projection repository URL differs")
+    return context["commit"]
+
+
+def validate_runtime_run(record, repository, expected_inputs, required, context=None):
+    # Four-argument callers retain the separate main producer policy, without
+    # inheriting a PR event from the helper job running their fixture suite.
+    commit = runtime_run_source(record, repository, context)
+    require(record.get("status") == "completed" and record.get("conclusion") == "success",
+            "Runtime run must have completed successfully")
     inputs = runtime_input_identity(repository, commit)
     require(inputs == expected_inputs, "Runtime native/scripts/workflow Git objects differ from app inputs")
     artifacts = runtime_artifacts(repository, record["id"])
@@ -267,45 +415,130 @@ def validate_runtime_run(record, repository, expected_inputs, required):
         matches = [row for row in artifacts if row.get("name") == "native-runtime-" + key]
         require(len(matches) == 1, f"Expected one native-runtime-{key} artifact")
         row = matches[0]
-        expires = datetime.fromisoformat(row["expires_at"].replace("Z", "+00:00"))
-        require(not row.get("expired") and expires > now and 0 < row.get("size_in_bytes", 0) <= MAX_RUNTIME_BYTES,
+        try:
+            expires = datetime.fromisoformat(row["expires_at"].replace("Z", "+00:00"))
+        except (KeyError, TypeError, ValueError):
+            raise RuntimeError(f"Native runtime {key} expiry is malformed") from None
+        require(type(row.get("id")) is int and row["id"] > 0 and expires.tzinfo is not None
+                and not row.get("expired") and expires > now and type(row.get("size_in_bytes")) is int
+                and 0 < row["size_in_bytes"] <= MAX_RUNTIME_BYTES,
                 f"Native runtime {key} is expired, empty or above the size bound")
         selected.append({field: row.get(field) for field in
                          ("id", "name", "size_in_bytes", "digest", "created_at", "expires_at")})
-    return {"runId": str(record["id"]), "sourceCommit": commit,
-            "runAttempt": str(record["run_attempt"]), "url": record["html_url"],
-            "inputCompatibility": {"method": "exact_git_objects", "objects": inputs}, "artifacts": selected}
+    require(len({row["id"] for row in selected}) == len(selected), "Runtime artifact IDs are duplicated")
+    selection = {"runId": str(record["id"]), "sourceCommit": commit,
+                 "runAttempt": str(record["run_attempt"]), "url": record["html_url"],
+                 "inputCompatibility": {"method": "exact_git_objects", "objects": inputs}, "artifacts": selected}
+    if context is not None:
+        selection["sourceBinding"] = runtime_source_binding(context)
+    return selection
+
+
+def select_runtime_source(repository, expected_inputs, required, explicit, rejection_path, source=None):
+    """Shared finite wait for an exact-input producer, never a pending binder."""
+    require_hosted_runner()
+    failures, seen = [], set()
+
+    def note(run_id, reason, status="rejected"):
+        reason = redact(str(reason))[:2000]
+        identity = (str(run_id), status, reason)
+        if identity not in seen:
+            seen.add(identity)
+            row = {"runId": run_id, "status": status, "reason": reason}
+            failures.append(row)
+            del failures[:-MAX_RUNTIME_REJECTIONS]
+            print("Runtime source: " + json.dumps(row, sort_keys=True), flush=True)
+        write_json(rejection_path, failures)
+
+    try:
+        require(isinstance(expected_inputs, dict) and set(expected_inputs) == set(RUNTIME_INPUTS)
+                and all(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}", value)
+                        for value in expected_inputs.values()), "Expected runtime input Git objects are malformed")
+        require(required and len(set(required)) == len(required), "Runtime targets must be nonempty and unique")
+        explicit = str(explicit) if explicit is not None else ""
+        require(not explicit or re.fullmatch(r"[1-9][0-9]*", explicit), "runtime_run_id must be a positive integer")
+        context = runtime_source_context(repository, source, verify_merge=True)
+        identities = {}
+        if context["event"] == "pull_request":
+            identities[context["commit"]] = runtime_input_identity(repository, context["commit"])
+            require(identities[context["commit"]] == expected_inputs,
+                    "Runtime merge native/scripts/workflow Git objects differ from app inputs")
+    except RuntimeError as error:
+        note(explicit or None, error)
+        raise
+    deadline = time.monotonic() + RUNTIME_WAIT_SECONDS
+    while True:
+        if explicit:
+            candidates = [api_json(f"/repos/{repository}/actions/runs/{explicit}")]
+        else:
+            query = ({"event": "pull_request", "head_sha": context["pullRequest"]["head"]["sha"]}
+                     if context["event"] == "pull_request" else {"branch": "main"})
+            query["per_page"] = 100
+            data = api_json(f"/repos/{repository}/actions/workflows/native-runtime.yml/runs?"
+                            + urllib.parse.urlencode(query))
+            candidates = data.get("workflow_runs", [])
+            require(isinstance(candidates, list) and len(candidates) <= 100, "Runtime run list exceeds metadata bound")
+        compatible = []
+        for candidate in candidates:
+            run_id = candidate.get("id") if isinstance(candidate, dict) else None
+            try:
+                require(not explicit or str(run_id) == explicit, "Explicit runtime run ID differs from response")
+                commit = runtime_run_source(candidate, repository, context)
+                if commit not in identities:
+                    identities[commit] = runtime_input_identity(repository, commit)
+                require(identities[commit] == expected_inputs,
+                        "Runtime native/scripts/workflow Git objects differ from app inputs")
+            except RuntimeError as error:
+                note(run_id, error)
+                if explicit:
+                    raise
+                continue
+            compatible.append(candidate)
+        if not compatible:
+            note(None, "No matching exact-input runtime producer is available", "missing")
+        else:
+            candidate = max(compatible, key=lambda row: int(row["id"]))
+            run_id, status = candidate["id"], candidate.get("status")
+            if status == "completed":
+                if candidate.get("conclusion") != "success":
+                    reason = "Matching runtime producer completed with " + str(candidate.get("conclusion"))
+                    note(run_id, reason, "failed")
+                    raise RuntimeError(reason)
+                try:
+                    selection = validate_runtime_run(candidate, repository, expected_inputs, required, context)
+                except RuntimeError as error:
+                    note(run_id, error)
+                    if explicit:
+                        raise
+                else:
+                    write_json(rejection_path, failures)
+                    return selection
+            elif status in ("queued", "in_progress", "waiting", "pending", "requested"):
+                note(run_id, "Matching runtime producer is " + status, "waiting")
+            else:
+                note(run_id, "Runtime producer status is invalid")
+                if explicit:
+                    raise RuntimeError("Explicit runtime producer status is invalid")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            note(explicit or None, "Timed out after 120 minutes waiting for matching runtime producer", "timeout")
+            raise RuntimeError("Timed out waiting for matching exact-input native runtime producer")
+        time.sleep(min(RUNTIME_POLL_SECONDS, remaining))
 
 
 def resolve_runtime(args, manifest):
     required = TARGETS[args.platform, args.arch]
     require(required, "Desktop builds do not consume a native runtime archive")
     repository = manifest["source"]["repository"]
+    manifest["source"]["event"] = os.environ.get("GITHUB_EVENT_NAME")
     expected = {path: git_value(ROOT, "rev-parse", f"HEAD:{path}") for path in RUNTIME_INPUTS}
     explicit = args.run_id or os.environ.get("RUNTIME_RUN_ID", "")
-    if explicit:
-        require(re.fullmatch(r"[1-9][0-9]*", explicit), "runtime_run_id must be a positive integer")
-        candidates = [api_json(f"/repos/{repository}/actions/runs/{explicit}")]
-    else:
-        data = api_json(f"/repos/{repository}/actions/workflows/native-runtime.yml/runs?branch=main&status=success&per_page=30")
-        candidates = data.get("workflow_runs", [])
-    failures = []
-    for candidate in candidates:
-        try:
-            selected = validate_runtime_run(candidate, repository, expected, required)
-        except RuntimeError as error:
-            failures.append({"runId": candidate.get("id"), "reason": redact(str(error))})
-            if explicit:
-                write_json(args.output / "reports/native-runtime-rejections.json", failures)
-                raise
-            continue
-        write_json(args.output / "reports/native-runtime-source.json", selected)
-        manifest["nativeRuntime"] = {**selected, "packages": [], "status": "selected_not_installed"}
-        output_value("run_id", selected["runId"])
-        output_value("artifact_ids", ",".join(str(row["id"]) for row in selected["artifacts"]))
-        return
-    write_json(args.output / "reports/native-runtime-rejections.json", failures)
-    raise RuntimeError("No unexpired source-compatible native runtime. Dispatch Native runtime for these inputs first")
+    selected = select_runtime_source(repository, expected, required, explicit,
+                                     args.output / "reports/native-runtime-rejections.json", manifest["source"])
+    write_json(args.output / "reports/native-runtime-source.json", selected)
+    manifest["nativeRuntime"] = {**selected, "packages": [], "status": "selected_not_installed"}
+    output_value("run_id", selected["runId"])
+    output_value("artifact_ids", ",".join(str(row["id"]) for row in selected["artifacts"]))
 
 
 def extract_runtime(archive, destination):
@@ -597,6 +830,7 @@ def merge_verified_tree(source, destination):
 def install_runtime(args, manifest):
     selection = manifest.get("nativeRuntime")
     require(selection and args.source and str(args.run_id) == selection["runId"], "Runtime selection/run ID is absent")
+    validate_runtime_selection_source(selection, manifest.get("source"))
     source = args.source.resolve()
     require(source.is_relative_to(Path(os.environ["RUNNER_TEMP"]).resolve()), "Runtime downloads must stay in RUNNER_TEMP")
     for key in TARGETS[args.platform, args.arch]:
