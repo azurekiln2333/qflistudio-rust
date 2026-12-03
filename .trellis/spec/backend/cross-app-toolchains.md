@@ -3,8 +3,8 @@
 ## Authority and execution
 
 The adopted Next contract is commit
-`bd9a9e5fd29ed2fbdaef3309efb719ea43fcbfcd`, design blob
-`9ea3fe76c25afe3e007d338c06b15d4dd84892fc`. Read exact Git objects when
+`67b384e0be946af43796852ceb920f15ee0b5c42`, design blob
+`40c81bc0e2da3c9339ecaab8c0069627d92c637a`. Read exact Git objects when
 comparing behavior. Proposed amendments do not change this authority.
 The source-level ABI/root ACK is recorded in the cross-app task's
 `research/native-root-review.md`; it is not execution evidence.
@@ -21,6 +21,53 @@ paths, URIs or shell expressions from these IDs. Separate path, command,
 session, version and digest grammars remain unchanged. Implemented owner
 boundaries require the hosted A45 vectors; empty profiles do not exercise an
 engine or artifact-producing capability.
+
+## Android lease package boundary (amendment 5)
+
+### Scope and signature
+
+Apply this rule to the existing request `lease.packageName` and its echoed
+`accepted.lease.packageName`. No fields, event types, versions or error codes
+change. The parser returns a correlatable envelope only after lexical checks.
+
+### Contract
+
+After JSON decoding, require a complete match of
+`[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+` and 3..223 UTF-8 bytes.
+Preserve decoded case and spelling. Do not trim, normalize, percent-decode,
+truncate, impose per-segment limits or add a keyword blacklist. Amendment 4's
+opaque-ID grammar does not apply to package names.
+
+### Validation and error matrix
+
+| Condition | Required outcome |
+| --- | --- |
+| Missing, wrong-type, malformed or oversized name | Preaccept rejection: no stdout/JSONL, fixed raw stderr <=4096 bytes including LF, exit 2, no action |
+| Valid name differs from Next selection | Parser accepts syntax and echoes the exact lease; Next owns identity rejection before launch |
+| First accepted lease differs from host expectation | Host/Core correlation failure with cleanup and no success |
+| Later action/owner semantic failure | Correlated structured error after accepted |
+
+### Good, base and bad cases
+
+`a.b`, `A.B0_`, `a.class` and a valid 223-byte name are accepted syntax.
+An escaped `\u0061\u002eb` has the same decoded identity as `a.b`.
+`android`, `a..b`, `a._b`, a trailing LF, non-ASCII or a 224-byte name reject.
+The separate 200-character release `testApk.applicationId` limit is unchanged.
+
+### Required assertions
+
+Run A46 vectors on GitHub-hosted runners: 222/223/224-byte boundaries, escaped
+equivalents, segment starts, punctuation/control/Unicode refusal, wrong types,
+decoded duplicate keys, case distinction and valid different lease echo.
+Keep portable syntax tests separate from Next catalog/identity/correlation and
+real driver preaccept side-effect checks. No boundary-name APK is required.
+
+### Wrong and correct patterns
+
+Wrong: use a prefix match, Unicode `\w`, count JSON escape spelling, or reject
+a syntactically valid name because it differs from a compiled package identity.
+Correct: validate the complete decoded ASCII value, count its UTF-8 bytes and
+preserve the envelope for the existing separate identity/correlation stages.
 
 ## Module and generated inputs
 

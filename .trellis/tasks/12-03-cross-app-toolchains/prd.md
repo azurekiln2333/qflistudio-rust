@@ -4,9 +4,9 @@
 
 The user directed implementation on 2026-12-03 while product-rollout PR #4
 continues. This task runs in its own Temp worktree and branch. The exact known
-contract is Next revision 1 amendment 4,
-`bd9a9e5fd29ed2fbdaef3309efb719ea43fcbfcd`, design blob
-`9ea3fe76c25afe3e007d338c06b15d4dd84892fc`. Read immutable Git objects under
+contract is Next revision 1 amendment 5,
+`67b384e0be946af43796852ceb920f15ee0b5c42`, design blob
+`40c81bc0e2da3c9339ecaab8c0069627d92c637a`. Read immutable Git objects under
 `.trellis/tasks/12-02-cross-app-toolchains/`; moving worktree text is not a
 contract. Later amendments require an explicit immutable adoption record.
 

@@ -56,6 +56,14 @@ coordinator subsequently adopted official amendment 4 at
 opaque-ID rules are recorded in `research/amendment4-adoption.md`. This does
 not change the ABI/root proposal or turn its source ACK into execution proof.
 
+The coordinator subsequently read and adopted official amendment 5 at
+`67b384e0be946af43796852ceb920f15ee0b5c42`, design blob
+`40c81bc0e2da3c9339ecaab8c0069627d92c637a`. Its adoption record is
+`research/amendment5-adoption.md`. The existing Android request parser must
+enforce the decoded package grammar and 3..223-byte bounds before acceptance.
+Catalog membership and installed identity remain Next-owned checks; source
+adoption does not establish A46 execution or any additional capability.
+
 ## Receipt dependencies
 
 Core S3 merged green SHA, exact generator/receiver API and authorized CORE_REF
