@@ -471,3 +471,542 @@ five jobs remain successful. That older-source progress does not satisfy the
 current merge's producer selection or native acceptance. The watcher edited
 only this record and performed no local validation, artifact retrieval,
 workflow reruns/cancellations or Git writes.
+
+## SHA 95ff532a17924d41f208eb340526cc9b6a5f2ef0 — stable resolver candidate
+
+### Immutable source and producer identities
+
+All four `pull_request` runs were created at `2026-12-02T04:57:01Z` for
+API head `95ff532a17924d41f208eb340526cc9b6a5f2ef0`, PR #1, base main
+`87179759f7ec9c0dfd958d5d318499d31d5f6f1f`.
+Actual hosted Windows and policy checkout logs report full tested merge
+`29cc070162f52b9fcc0b6afa70cff3f97428a0aa`. The PR API merge projection
+independently agrees. The candidate head is not the payload's merge SHA.
+
+| Workflow | Exact-source run ID |
+| --- | --- |
+| Cloud checks | 46813518815 |
+| Application quality | 46813518790 |
+| App installers | 46813518824 |
+| Native runtime / current producer | 46813518795, attempt 1 |
+
+The producer API confirms `event: pull_request`, workflow path
+`.github/workflows/native-runtime.yml`, exact candidate head and exact base
+above. It was pending with zero jobs at the latest read. Producer checkout,
+package content and actual consumer selection are not inferred from metadata.
+Only this stable candidate is monitored from this point forward.
+
+### Milestone — README lint and parity pass, 2026-12-02 05:07 UTC
+
+Cloud source-policy job `143229367673` completed **success**. Step 11,
+`Check controlled Chinese tooling, README parity, and native-build guidance`,
+actually executed all three commands successfully at `05:07:55Z`:
+
+- Linter self-test: `selftest OK`.
+- Native build guide and both Chinese READMEs: **zero hard violations**,
+  baseline zero. The Simplified Chinese README retains only the advisory
+  `docs/README.zh-CN.md:46:4 vague-word` finding for `相关`.
+- README parity probe: seven sections in all three editions, all local link
+  inventories `missing=[]`, matching numeric inventories, and
+  **`drift findings: 0`**. Unlike the previous failed source, parity executed.
+
+The hosted checkout in this same policy log confirms full merge
+`29cc070162f52b9fcc0b6afa70cff3f97428a0aa`. This milestone was sent to
+`w6C:p1` through Herdr; delivery returned `type: agent_prompted`.
+No new root failure is established at this checkpoint.
+
+### Helper milestone and remaining acceptance boundaries
+
+Windows Cloud job `143229367328` completed **success**. Its hosted log reports
+291 native/helper tests, OK (skipped=1), and 210 application helper tests,
+OK (skipped=1). The application count is 210 at this candidate, not 209 from
+its predecessor. Ubuntu Cloud job `143229367877` also reports **success** in
+metadata; macOS `143229367597` remains queued at the latest read.
+
+Separate quality-helper job `143229475747` completed **success**:
+`Ran 101 tests in 1.677s`, `OK`, at `05:05:31Z`.
+Core-bound quality `143229476019` is in progress, last observed at step 10,
+`Prepare the exact pinned Flutter-OH tag and revision`. Exact-input producer
+consumption, Dart formatting, Flutter analysis and the full root test suite
+have not established a result yet.
+
+Installer orchestration Windows `143229366048` completed **success** and
+reports 210 tests, OK (skipped=1). Ubuntu `143229366468` also completed
+**success**; macOS `143229366460` remains queued. The seven application targets
+(Android, iOS, OHOS, Linux, Windows, macOS ARM64, macOS x64) have not yet been
+created for this candidate. No installer package upload/content-validation,
+OHOS HAP/APP or Android APK result is established.
+
+Current native producer `46813518795` remains pending with zero jobs. The
+three other workflows retain no overall conclusion while unfinished jobs
+wait or run. README/helper passes are not an all-green PR gate, package
+acceptance, signing pass or device pass.
+
+Read-only commands used include exact-SHA `gh run list`, `gh run view`,
+`gh api .../actions/runs/{id}`, `gh api .../actions/jobs/{id}/logs` and PR
+identity metadata. One Cloud metadata read hit a TLS handshake timeout;
+retry succeeded. Only CI metadata/logs and this evidence file are in scope.
+No local checks, artifacts, reruns/cancels or Git writes were performed.
+
+### Milestone — Cloud green and coordinator-released producer queue
+
+Cloud checks `46813518815` is now **completed / success**. All three OS
+Python jobs and source-policy job succeeded at this exact candidate.
+README lint/parity and helper success are now backed by the overall Cloud
+conclusion, not just intermediate job states.
+
+The coordinator explicitly decided to cancel **only** superseded Native run
+`46812724118` at docs-only head
+`315a281c10952fcd8026e9021ee0197f4b50d0b9`. The coordinator identified it as
+the same-ref concurrency holder while current producer `46813518795` waited,
+and required releasing it before the consumers' 120-minute deadline. This
+was a coordinator action, not a watcher cancellation or permission to rerun.
+
+Read-only API evidence confirms the stale run completed **cancelled**, with
+`updated_at: 2026-12-02T05:21:05Z`. Its shared MIR job had succeeded and all
+five platform jobs were cancelled. Current exact-source producer
+`46813518795`, attempt 1, then started. Shared guest job `143239210009`
+completed **success**, and its actual hosted checkout log independently
+confirms full merge `29cc070162f52b9fcc0b6afa70cff3f97428a0aa`.
+This confirms the producer's executed merge, not just a mutable PR projection.
+
+The current producer uploaded `native-guest-sysroot`, artifact ID
+`15572164590`, at `05:24:04Z`: uploaded archive size `67,433,055` bytes,
+archive SHA-256
+`362b9e07a1785292e00328e14484dacf4b40aab1b7712b939ea7a2057f5f21b5`.
+The guest upload does not establish completion of the five platform packages
+or their consumer validation.
+
+| Current native job | Job ID | State at approximately 05:29 UTC |
+| --- | --- | --- |
+| Shared Linux x64 MIR data | 143239210009 | success |
+| android-x64 | 143240643912 | in_progress, step 8 Build compiler, adapter and runtime package |
+| android-arm64 | 143240643858 | queued |
+| ohos-arm64 | 143240643896 | queued |
+| ohos-x64 | 143240643963 | queued |
+| ios-arm64 | 143240643920 | queued |
+
+The queue-release outcome and current producer/consumer boundaries were
+reported to `w6C:p1` through Herdr; delivery returned `type: agent_prompted`.
+The watcher performed metadata/log reads only and did not cancel or rerun.
+
+### Milestone — four desktop installers verified and uploaded
+
+App installers `46813518824` remains unfinished, but all four desktop targets
+have completed **success**. The actual native-dependent mobile targets
+continue waiting for the current exact-source producer.
+
+| Installer target | Job ID | Outcome / last observed boundary |
+| --- | --- | --- |
+| linux/x64 | 143235721981 | success at 05:17:19Z |
+| windows/x64 | 143235721896 | success at 05:19:04Z |
+| macos/x64 | 143235721910 | success at 05:26:11Z |
+| macos/arm64 | 143235721953 | success at 05:27:58Z |
+| android/arm64-x64 | 143235721971 | in_progress, step 15 Resolve compatible native runtime |
+| ohos/arm64 | 143235721846 | in_progress, step 15 Resolve compatible native runtime |
+| ios/arm64 | 143235721900 | in_progress, step 15 Resolve compatible native runtime |
+
+For every successful desktop job, step 20 `Package and verify installer`,
+step 22 `Upload reports and verified packages`, and step 23 `Upload bounded
+Flutter packaging inputs and provenance` report **success**. This is real
+hosted package validation/upload, not merely Flutter compilation.
+
+| Verified package-upload archive | Artifact ID | Uploaded archive bytes | Uploaded archive SHA-256 |
+| --- | --- | --- | --- |
+| app-installer-linux-x64 | 15573062576 | 24,082,346 | 789699fb3bd4c63f949eb42d02ef6b04087dcc4c82dc632cf7c4ab719a687bb5 |
+| app-installer-windows-x64 | 15572188768 | 18,843,466 | 750ad298640f1e511aa4c0e15cffbda2b871d6fa6619c50073dad7274db1f4f3 |
+| app-installer-macos-x64 | 15572898045 | 19,224,007 | 6c830cea547df910ef43cf01b75adb375d31bbf50b18b63f914f6906411c6b78 |
+| app-installer-macos-arm64 | 15574200976 | 17,836,193 | a705f7103ac5db96bb9b5024da5aa9e7f402f3e608f280da362d45bdbd803151 |
+
+These hashes and sizes describe the uploaded GitHub artifact archives,
+not individual package-file checksums. They were read from hosted upload
+logs; no artifact was downloaded.
+
+Linux logs show `QFLIRustCore-linux-x64.deb`, package-field inspection and
+runner-side installation. macOS x64 logs show DMG checksum verification,
+read-only mounting and deep/strict codesign verification. macOS ARM64 logs
+show a valid DMG checksum and `Signature=adhoc`; this is not production
+signing or notarization. Desktop package passes are not target-device or
+UI acceptance. OHOS HAP/APP generation, paired-package validation and
+upload remain unexecuted, as does Android APK validation/upload.
+
+Quality helper `143229475747` remains successful. Core-bound quality
+`143229476019` is still at step 11, `Select exact-input OHOS assets for
+packaged-manifest tests`. No Dart formatting, Flutter analysis or entire
+root-suite outcome is established. Latest workflow jobs must all run and
+succeed before the candidate is green. No new source failure is observed.
+
+### Milestone — first current-source native platform uploaded
+
+Current producer `46813518795`, Android x64 job `143240643912`, completed
+**success** at `2026-12-02T05:40:02Z`. Its source-checkout verification,
+compiler/adapter/runtime package build (step 8), native runtime upload
+(step 9), and diagnostics upload all succeeded. The hosted checkout log
+again records full actual merge `29cc070162f52b9fcc0b6afa70cff3f97428a0aa`.
+
+The hosted package path is
+`build/native-ci/native-runtime-android-x64.tar.gz`. GitHub artifact
+`native-runtime-android-x64`, ID `15575070363`, was uploaded at `05:39:51Z`:
+archive size `128,565,193` bytes and uploaded archive SHA-256
+`7519f1fcbd003723a29b918c6d07f908c2fc5de37a272be3d15c828d764d7060`.
+The job consumed the current shared guest artifact with the same logged
+archive hash recorded above. These are producer build/upload facts, not
+proof of subsequent app-consumer verification or an Android APK pass.
+
+At the milestone read, Android ARM64, OHOS ARM64/x64 and iOS ARM64 native
+jobs were still queued. The mobile installer consumers and core-bound
+quality remained in producer selection; the entire root suite had not run.
+The native milestone was sent to `w6C:p1` through Herdr and delivery returned
+`type: agent_prompted`. No new failure or watcher control action occurred.
+
+### Milestone — both Android and OHOS producer ABIs uploaded
+
+Producer `46813518795` now reports success for shared guest data, Android
+ARM64/x64 and OHOS ARM64/x64. Only iOS ARM64 job `143240643920` remains in
+progress at `Build compiler, adapter and runtime package`. The successful
+platform logs retain original executed merge
+`29cc070162f52b9fcc0b6afa70cff3f97428a0aa`.
+
+| Additional producer artifact | Job ID | Artifact ID | Uploaded archive bytes | Uploaded archive SHA-256 |
+| --- | --- | --- | --- | --- |
+| native-runtime-android-arm64 | 143240643858 | 15575072946 | 128,545,404 | b763c8ed5863d942558c107049b6461da43a398ef38aa9285caf7651a6ef21c7 |
+| native-runtime-ohos-x64 | 143240643963 | 15575749827 | 86,137,125 | 5237c0955c09dc4873b059c4ad936e75f6d40fd06a3397b242a6e794be110b24 |
+| native-runtime-ohos-arm64 | 143240643896 | 15576340417 | 86,389,069 | 3007ff6e9e9be8c6f27aea3586f79f99c557b5f5836a9cedba190375a02c4c49 |
+
+The uploads finalized at `05:57:56Z`, `06:04:31Z` and `06:06:31Z`,
+respectively. The hashes describe GitHub upload archives, not individual
+native libraries or final application installers.
+
+The coordinator separately published docs-only main commit
+`bed352954271d43ae7121e5a5dd9a71fb4f77ff7` for `CLAUDE.md`. This does not
+replace original PR event/base/checkout evidence. Read-only producer API
+checks after that publication still show original head
+`95ff532a17924d41f208eb340526cc9b6a5f2ef0` and original
+`pull_requests[0].base.sha` of
+`87179759f7ec9c0dfd958d5d318499d31d5f6f1f`. No producer projection drift
+or exact consumer rejection has been observed.
+
+Original PR consumers are still waiting: quality job `143229476019` at
+exact-input step 11, and Android/OHOS/iOS installer jobs at resolver step 15.
+A completed ABI upload does not equal whole-producer success or a consumer
+validation pass. No consumer timeout has occurred at the latest read.
+If a consumer times out while iOS is building, record its original job ID,
+first failed step/root log and original merge above so the coordinator can
+consider rerunning only failed jobs after producer success. The watcher
+will not independently rerun or cancel.
+
+## Docs-only main SHA bed352954271d43ae7121e5a5dd9a71fb4f77ff7
+
+### Milestone — core-bound quality and entire root suite success
+
+The following runs are separate `push` events for docs-only main, not the
+original PR event and not acceptance for its still-waiting consumers:
+
+| Workflow | Run ID | Latest observed boundary |
+| --- | --- | --- |
+| Cloud checks | 46819905691 | source-policy job 143250757248 success; three OS helper jobs queued |
+| Application quality | 46819905628 | core-bound job 143250757284 success; helper job 143250757642 queued |
+
+Core-bound main quality job `143250757284` completed **success** at
+`2026-12-02T06:01:55Z`. Exact job/step metadata confirms all required stages
+succeeded: exact-input selection (11), selected archive acquisition on the
+hosted runner (12), full producer payload verification (13), dependency and
+provenance preparation (14), Dart formatting (15), Flutter analysis (16),
+**the entire root test directory** (17), finalization (18), and quality
+report upload (19).
+
+The whole quality workflow is not green until its separate helper completes.
+Detailed core-bound log reads hit transport errors, so no root-test count,
+selected historical producer identity or report archive hash is inferred.
+Stage success is supported by job metadata. This main-only root-suite pass
+is not substituted for the original PR root suite, which has not yet run.
+
+These milestones, both docs-main run IDs, the unchanged producer base
+projection and remaining original-consumer waits were delivered to `w6C:p1`
+through Herdr (`type: agent_prompted`). Only CI metadata/logs and this file
+were accessed for evidence; no local checks, artifact downloads, Git writes,
+workflow reruns or watcher cancellations were performed.
+
+### Milestone — docs-main whole quality workflow green
+
+By `06:21 UTC`, docs-main Application quality `46819905628` completed
+**success**, including both core-bound `143250757284` and quality-helper
+`143250757642`. A later log read succeeded and supplies direct stage evidence:
+
+```text
+2026-12-02T06:00:46.8696603Z Formatted 46 files (0 changed) in 0.21 seconds.
+2026-12-02T06:01:04.1667239Z No issues found! (ran in 15.3s)
+2026-12-02T06:01:47.9481433Z {"success":true,"type":"done","time":41058}
+```
+
+The final JSON line is the actual whole-root-directory Flutter test process
+completion, not a helper-test result. Docs-main Cloud `46819905691` remained
+queued, with source policy successful and OS helper jobs queued at this
+milestone. The main-quality green was sent to `w6C:p1` through Herdr and
+delivery was confirmed.
+
+Original PR producer `46813518795` still had only iOS ARM64 building.
+Its API base projection still matched original
+`87179759f7ec9c0dfd958d5d318499d31d5f6f1f`; original PR quality and mobile
+installers continued waiting for full producer success. No original-consumer
+timeout, base-projection rejection or root-suite pass was established.
+
+## Original PR 95ff532a17924d41f208eb340526cc9b6a5f2ef0 — consumer failure
+
+### First root — Android resolver metadata request exhausted retries
+
+App installers run `46813518824`, attempt 1, Android target job
+`143235721971` (`android/arm64-x64`) failed step 15,
+`Resolve compatible native runtime`, at `2026-12-02T06:24:32Z`.
+The job completed failure at `06:24:38Z`.
+
+Original hosted checkout is still full merge
+`29cc070162f52b9fcc0b6afa70cff3f97428a0aa`, merging exact head
+`95ff532a17924d41f208eb340526cc9b6a5f2ef0` into original base
+`87179759f7ec9c0dfd958d5d318499d31d5f6f1f`.
+The resolver log previously identifies current producer `46813518795` and
+waits as it moves from pending to queued to in progress. The first root log
+is:
+
+```text
+2026-12-02T06:24:32.2145277Z ##[error]Stage resolve-runtime failed; see resolve-runtime-failure.txt
+GitHub metadata request failed after retries
+File "tool/ci/app_build.py", line 477, in select_runtime_source
+    data = api_json(...)
+File "tool/ci/app_build.py", line 219, in api_json
+    raise RuntimeError("GitHub metadata request failed after retries") from None
+RuntimeError: GitHub metadata request failed after retries
+```
+
+The hosted traceback call chain is `resolve_runtime:536` →
+`select_runtime_source:477` → `api_json:219`. It is a GitHub metadata request
+failure after retries, **not** a proven rate limit, 120-minute producer-wait
+timeout, source mismatch or changed-base rejection. The resolver step ran
+from `05:15:08Z` to `06:24:32Z`, approximately 69 minutes 24 seconds.
+
+Steps 16–20 (native archive acquisition, payload verification, Flutter setup,
+application build and installer packaging) were skipped. Always-run status
+finalization and upload steps succeeded, but they cannot establish an APK
+or verified package: the actual build/package steps did not execute.
+
+The producer was still building iOS ARM64 when this consumer failed; its
+shared data and Android/OHOS ARM64/x64 jobs had succeeded. Original PR quality,
+OHOS installer and iOS installer remained in producer selection at the latest
+read. Original Cloud and all four desktop installer jobs remain successful.
+Producer API base projection remains original
+`87179759f7ec9c0dfd958d5d318499d31d5f6f1f`; no base-projection drift observed.
+
+The failed job ID, first root text, original checkout and skipped-package
+boundary were sent promptly to `w6C:p1`. An initially mistyped traceback line
+in the message was corrected through Herdr to the verified `api_json:219`.
+Delivery was confirmed. After producer success, only the coordinator may
+consider a failed-job-only retry; no retry is performed or requested by the
+watcher.
+
+At this milestone docs-main Cloud `46819905691` has Windows, Ubuntu and
+source-policy success with macOS in progress. Docs-main quality
+`46819905628` is already successful, including its entire root suite. Those
+main-only results remain separate from the original PR failure.
+
+## Final checkpoint — 95ff532 attempt 2 and docs-main Cloud — 2026-12-02
+
+This appendix records the results that were still missing when the section
+above was written. Earlier attempts stay in place unchanged. Nothing here is
+inferred from an earlier SHA, and no artifact was downloaded.
+
+### Exact source identities
+
+Original PR #1 head remains `95ff532a17924d41f208eb340526cc9b6a5f2ef0`, base
+`87179759f7ec9c0dfd958d5d318499d31d5f6f1f`. Hosted checkout logs inside both
+attempt-2 installer jobs independently confirm the tested merge commit
+`29cc070162f52b9fcc0b6afa70cff3f97428a0aa` (`Merge 95ff532... into
+8717975...` at `11:20:40Z`/`11:20:41Z`).
+
+```text
+2026-12-02T11:20:41.1838617Z  * [new ref]      29cc070162f52b9fcc0b6afa70cff3f97428a0aa -> pull/1/merge
+2026-12-02T11:20:41.2718459Z HEAD is now at 29cc070 Merge 95ff532a17924d41f208eb340526cc9b6a5f2ef0 into 87179759f7ec9c0dfd958d5d318499d31d5f6f1f
+```
+
+| Workflow | Run ID | Attempt | Conclusion |
+| --- | --- | --- | --- |
+| Cloud checks | 46813518815 | 1 | success |
+| Native runtime | 46813518795 | 1 | success |
+| Application quality | 46813518790 | 2 | success |
+| App installers | 46813518824 | 2 | failure, six of seven targets |
+
+### Native producer 46813518795 — all jobs success
+
+All six jobs completed **success**; the workflow conclusion is success.
+Job completion is the API `completed_at` field, which is later than the last
+build/upload log line of each job. Keep the two apart:
+
+| Native job | Job ID | Last upload log line | API `completed_at` |
+| --- | --- | --- | --- |
+| Shared Linux x64 MIR data | 143239210009 | 05:24:05Z | 05:24:33Z |
+| android x64 | 143240643912 | 05:39:52Z | 05:40:02Z |
+| android ARM64 | 143240643858 | 05:57:58Z | 05:58:09Z |
+| ohos x64 | 143240643963 | 06:04:32Z | 06:05:01Z |
+| ohos ARM64 | 143240643896 | 06:06:32Z | 06:07:01Z |
+| ios ARM64 | 143240643920 | 07:13:50Z | 07:15:59Z |
+
+The `05:39:52Z`-style values quoted in earlier milestone notes in this file
+are last upload log times, not whole-job completion. Producer-wide success,
+as read from metadata, is the final job finishing at `07:15:59Z`, not the
+`07:13:50Z` diagnostics upload.
+
+Each platform job passed steps 8 `Build compiler, adapter and runtime
+package`, 9 `Upload native runtime` and 10 `Upload native diagnostics`. The
+late iOS artifact was uploaded at `07:13:49Z`: `native-runtime-ios-arm64`,
+ID `15578569976`, 76,129,389 bytes, archive SHA-256
+`42432d4442652496701e25706df62c8c5c0cc0b62cd649e16d50ed4003b967d2`. All
+archive hashes below describe GitHub upload archives, not the contained
+libraries:
+
+| Producer artifact | Job ID | Artifact ID | Bytes | Archive SHA-256 |
+| --- | --- | --- | --- | --- |
+| native-guest-sysroot | 143239210009 | 15572164590 | 67,433,055 | 362b9e07a1785292e00328e14484dacf4b40aab1b7712b939ea7a2057f5f21b5 |
+| native-runtime-android-x64 | 143240643912 | 15575070363 | 128,565,193 | 7519f1fcbd003723a29b918c6d07f908c2fc5de37a272be3d15c828d764d7060 |
+| native-runtime-android-arm64 | 143240643858 | 15575072946 | 128,545,404 | b763c8ed5863d942558c107049b6461da43a398ef38aa9285caf7651a6ef21c7 |
+| native-runtime-ohos-x64 | 143240643963 | 15575749827 | 86,137,125 | 5237c0955c09dc4873b059c4ad936e75f6d40fd06a3397b242a6e794be110b24 |
+| native-runtime-ohos-arm64 | 143240643896 | 15576340417 | 86,389,069 | 3007ff6e9e9be8c6f27aea3586f79f99c557b5f5836a9cedba190375a02c4c49 |
+| native-runtime-ios-arm64 | 143240643920 | 15578569976 | 76,129,389 | 42432d4442652496701e25706df62c8c5c0cc0b62cd649e16d50ed4003b967d2 |
+
+### Application quality 46813518790 attempt 2 — whole workflow success
+
+Attempt 1 core-bound job `143229476019` failed at `07:12:02Z` with
+`Timed out after 120 minutes waiting for matching runtime producer`
+(`runId: null`, `status: timeout`), followed by the fail-closed cascades
+`Quality prepare did not complete; no check may pass` and `Quality job did not
+complete all required stages`. That timeout is superseded by attempt 2, not
+erased: attempt 2 ran because the original producer's iOS job only reached
+`completed_at` `07:15:59Z`, after the attempt-1 120-minute window expired at
+`07:12:02Z`. The `07:13:50Z` diagnostics upload alone did not end that wait.
+
+Attempt 2 completed at `07:28:10Z`. Quality helper `143291069083` stayed
+success (`Ran 101 tests in 1.677s`, `OK`). Core-bound
+`143291065292` passed every stage, and its hosted log supplies direct
+consumer-selection and content evidence:
+
+```text
+2026-12-02T07:26:42.4356315Z - native-runtime-ohos-arm64 (ID: 15576340417, Size: 86389069, Expected Digest: sha256:3007ff6e...)
+2026-12-02T07:26:42.4357183Z - native-runtime-ohos-x64 (ID: 15575749827, Size: 86137125, Expected Digest: sha256:5237c095...)
+2026-12-02T07:26:47.1948186Z SHA256 digest of downloaded artifact is 5237c095...
+2026-12-02T07:26:47.9700185Z SHA256 digest of downloaded artifact is 3007ff6e...
+2026-12-02T07:27:02.6552447Z Formatted 46 files (0 changed) in 0.20 seconds.
+2026-12-02T07:27:17.5975825Z No issues found! (ran in 14.1s)
+2026-12-02T07:28:03.5124996Z {"success":true,"type":"done","time":44332}
+```
+
+The two `OHOS` downloads verify their producer payloads byte-for-byte against
+the expected digests above. Step 17 ran the entire root test directory, and
+its machine stream ends `{"success":true,...}`; report upload succeeded with
+`application-quality-linux-x64`, ID `15581265395`, 332,897 bytes, archive
+SHA-256 `7cf42313e9cc278184440ac266d4358bd8b7f5793de6c470a9ac3d8f4b94a8be`.
+This is the original PR event's own quality pass at the tested merge commit.
+It is still not installer, device or signing acceptance.
+
+### App installers 46813518824 attempt 2 — six targets pass
+
+Attempt 2 started at `11:20:12Z`. The attempt-scoped jobs API returns a
+different job ID for every matrix target than attempt 1 returned, including
+the five targets that had already finished successfully. Those five are
+carried with `started_at`/`completed_at` byte-identical to attempt 1, so the
+IDs are projection-scoped and are **not** evidence of a re-execution. Only
+android/arm64-x64 and ohos/arm64 carry attempt-2 timestamps and actually ran
+again. Execution evidence below is therefore attributed by timestamp and
+log content, never by the projected ID alone. Orchestration jobs are success:
+Windows `143422004080`, macOS `143422002931`, Ubuntu `143422076178`.
+
+| Target | Attempt-2 projection job ID | Execution evidence | Conclusion | Measured build/package evidence |
+| --- | --- | --- | --- | --- |
+| android/arm64-x64 | 143422002602 | attempt 2 (`11:20:36Z`–`11:28:39Z`) | success | Two release APKs built, aligned, signature-verified, packaged and uploaded |
+| ios/arm64 | 143422005045 | attempt 1 execution, attempt-1 job `143235721900`, timestamps retained (`05:18:29Z`–`07:31:13Z`) | success | `Runner.app` 308.9 MB built, arm64 lipo verified, unsigned IPA packaged and uploaded |
+| ohos/arm64 | 143422002650 | attempt 2 (`11:20:35Z`–`11:28:16Z`) | failure | HAP 359.3 MB and `assembleApp` succeeded; package verification failed |
+| linux/x64 | 143422006530 | attempt 1 execution, attempt-1 job `143235721981`, timestamps retained (`05:14:25Z`–`05:17:19Z`) | success | DEB packaged, field-inspected and installed on the runner |
+| windows/x64 | 143422004344 | attempt 1 execution, attempt-1 job `143235721896`, timestamps retained (`05:14:27Z`–`05:19:04Z`) | success | Setup EXE packaged and verified |
+| macos/arm64 | 143422004977 | attempt 1 execution, attempt-1 job `143235721953`, timestamps retained (`05:19:04Z`–`05:27:58Z`) | success | DMG checksum valid, `Signature=adhoc` (not notarized) |
+| macos/x64 | 143422005417 | attempt 1 execution, attempt-1 job `143235721910`, timestamps retained (`05:18:30Z`–`05:26:11Z`) | success | DMG checksum valid, read-only mount, deep/strict codesign verified |
+
+The five retained targets keep the artifact IDs recorded earlier in this file
+for their attempt-1 execution. Their appearance under new IDs in the
+attempt-2 projection does not create new package bytes, a new upload or a new
+verification result.
+
+Android `143422002602` real package evidence. Step 19 built
+`app-arm64-v8a-release.apk` (97.7 MB) and `app-x86_64-release.apk` (98.0 MB).
+Step 20 `Package and verify installer` ran `zipalign -c -P 16 4`,
+`apksigner verify`, `aapt2 dump badging` on both outputs. Observed identity is
+`package: name='com.azurekiln.qfli.rustcore' versionCode='2001'`
+(arm64-v8a) and `versionCode='4001'` (x86_64), `versionName='1.0.0'`,
+`minSdkVersion:'24'`, `targetSdkVersion:'36'`. Signature scheme v2 true, v1
+false, and certificate DN `C=US, O=Android, CN=Android Debug`, which is the
+contract's `debug_key_for_testing_not_store_release` state. Step 22 uploaded
+`app-installer-android-arm64-x64`, ID `15596964947`, 196,971,606 bytes,
+SHA-256 `e0b17c34c41a144e7364db8b7d83fd1de52c9cf46157a357c4eab5899e92f3dd`.
+
+iOS `143235721900` / attempt-2 projection `143422005045` real package evidence,
+executed in attempt 1. Step 15 selected producer `46813518795`, waited from
+`05:18:43Z` to `07:16:03Z` — after the producer's `07:15:59Z` job completion —
+and downloaded
+`native-runtime-ios-arm64` ID `15578569976` and verified digest
+`42432d44...`. Step 19 built `build/ios/iphoneos/Runner.app` (308.9 MB). Step
+20 ran `xcrun lipo ... -verify_arch arm64`, `codesign --verify --strict` on
+the three runtime frameworks, then `codesign --remove-signature` on all three
+input/output pairs before building the unsigned IPA. Steps 21–23 finalized
+and uploaded `app-installer-ios-arm64`, ID `15580737577`, 92,739,639 bytes,
+SHA-256 `99ef451ea273a85d63f7c4af7ca27100e6b655a6670779eeb24b46c7f5279abc`.
+The IPA stays unsigned by design; device installation still needs signing.
+
+OHOS `143422002650` — real build pass, package verification failure. Step 19
+`flutter build hap` reported `✓ Built build/ohos/hap/entry-default-unsigned.hap
+(359.3MB)`, then `hvigorw --mode project -p product=default -p
+buildMode=release assembleApp --no-daemon` logged
+`Finished ::PackageApp`, `Finished ::assembleApp`,
+`BUILD SUCCESSFUL in 1 min 53 s 100 ms`, with `WARN: No signingConfig found
+for product default` for both HAP and APP. Step 20 then failed at
+`2026-12-02T11:28:04.2265761Z`:
+
+```text
+##[error]Stage package failed; see package-failure.txt
+error: HAP application identity/version differs from ohos/AppScope/app.json5
+```
+
+Cause boundary. `tool/ci/package_installer.py` in the tested merge reads
+`ohos/AppScope/app.json5` (`bundleName com.azurekiln.qfli.rust`, `versionCode
+1000000`, `versionName 1.0.0`) and requires the packaged HAP `module.json`
+application fields to match exactly. The failing check is the HAP identity
+assertion, and the APP `pack.info` check never ran. The log carries no
+observed-vs-expected value because the tested source prints only the fixed
+message. Whether Hvigor stamped a different `versionCode` is the unresolved
+question; confirming it needs the generated `module.json` value, which is not
+in the log. The APP file may exist on the runner, but no verification,
+packaging or upload of either unsigned package exists. Consistent with that,
+`app-installer-ohos-arm64` ID `15598800560` is only 784,320 bytes and the
+attempt-1 OHOS upload was 9,341 bytes.
+
+Steps 21 `Finalize status, provenance and checksums` and 22 `Upload reports
+and verified packages` report success on the OHOS job. For this target they
+record failure metadata and the small report archive, not a package. No
+unsigned HAP/APP acceptance, no signing pass and no device pass follows.
+
+### Docs-only main bed352954 — both workflows success
+
+`bed352954271d43ae7121e5a5dd9a71fb4f77ff7` is the current `refs/heads/main`
+tip and a `push` event, so it is separate from the PR. Cloud checks
+`46819905691` is **success**: source policy `143250757248` at `05:58:20Z`,
+Ubuntu `143250757628` at `06:23:28Z`, Windows `143250757490` at `06:24:12Z`,
+macOS `143250757510` at `06:33:36Z`. Application quality `46819905628` is
+**success** at attempt 1, updated `06:14:00Z`, with core-bound
+`143250757284` and helper `143250757642`. The whole main quality workflow is
+green, not only its core-bound job.
+
+### Remaining boundaries
+
+- PR #1 is still OPEN, unmerged, head `95ff532...`. No branch, worktree or
+tag action was taken here.
+- `icon/`, `.trellis/spec/backend/github-app-builds.md` and the in-progress
+  `tool/ci/package_installer.py` / `test_package_installer.py` edits belong to
+  other owners and were not touched. Only this results file was edited.
+- All evidence above is GitHub metadata and hosted log stdout. No artifact
+  was downloaded, no local check, build, lint, syntax or install ran, no
+  workflow was rerun or cancelled, and no Git write occurred.
