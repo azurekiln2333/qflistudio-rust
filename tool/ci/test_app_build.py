@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import zipfile
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -850,6 +851,19 @@ class OrchestrationContracts(unittest.TestCase):
                 self.assertIn(publication + " publication failure",
                               (output / "reports/finalize-failure.txt").read_text(encoding="utf-8"))
 
+    @staticmethod
+    def zip_bytes(entries, *, compression=zipfile.ZIP_DEFLATED):
+        stream = io.BytesIO()
+        with zipfile.ZipFile(stream, "w", compression=compression) as archive:
+            for name, data in entries.items():
+                archive.writestr(name, data)
+        return stream.getvalue()
+
+    @staticmethod
+    def source_tuple():
+        return {"repository": "azurekiln2333/qflistudio-rust", "commit": "a" * 40,
+                "ref": "refs/heads/main", "event": "push", "runId": "123", "runAttempt": "1"}
+
     def ohos_build_fixture(self, temporary):
         fixture = self.core_dependency_fixture(str(Path(temporary).resolve()))
         fixture.args.platform, fixture.args.arch = "ohos", "arm64"
@@ -859,7 +873,16 @@ class OrchestrationContracts(unittest.TestCase):
         fixture.hvigor.parent.mkdir(parents=True)
         fixture.hvigor.write_bytes(b"hosted command fixture only")
         fixture.sdk_home = tools / "sdk"
-        support.write_json(fixture.root / "ohos/AppScope/app.json5", {"app": {"bundleName": "com.azurekiln.qfli.rust"}})
+        env = {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted",
+               "RUNNER_TEMP": str(Path(temporary).resolve()), "GITHUB_REPOSITORY": "azurekiln2333/qflistudio-rust",
+               "GITHUB_SHA": "a" * 40, "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "push",
+               "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1"}
+        fixture.source_environment = patch.dict(os.environ, env)
+        fixture.source_environment.start()
+        self.addCleanup(fixture.source_environment.stop)
+        source = {"bundleName": "com.azurekiln.qfli.rust", "versionCode": 1, "versionName": "1.0.0"}
+        support.write_json(fixture.root / "ohos/AppScope/app.json5", {"app": {**source, "versionCode": 1000000}})
+        (fixture.root / "pubspec.yaml").write_text("version: 1.0.0+1\n" + fixture.pubspec, encoding="utf-8")
         fixture.profile = fixture.root / "ohos/build-profile.json5"
         fixture.hvigor_config = fixture.root / "ohos/hvigor/hvigor-config.json5"
         support.write_json(fixture.profile, {"app": {"signingConfigs": [], "products": [
@@ -867,7 +890,8 @@ class OrchestrationContracts(unittest.TestCase):
         support.write_json(fixture.hvigor_config, {"properties": {"otherFlag": True}})
         fixture.originals = {path: path.read_bytes() for path in (fixture.profile, fixture.hvigor_config)}
         fixture.objects = {key: str(index) * 40 for index, key in enumerate(app.RUNTIME_INPUTS, start=1)}
-        fixture.manifest.update(source={"commit": "a" * 40}, flutter={"commit": app.FLUTTER_COMMIT},
+        fixture.manifest.update(source=self.source_tuple(), core={"commit": "b" * 40},
+                                flutter={"commit": app.FLUTTER_COMMIT},
                                 ohosSdk={"release": app.OHOS_SDK_RELEASE, "sha256": app.OHOS_SDK_SHA256,
                                          "provenance": "third_party_repackaged_mirror"},
                                 nativeRuntime={"status": "verified_and_installed", "runId": "42", "runAttempt": "1",
@@ -875,10 +899,39 @@ class OrchestrationContracts(unittest.TestCase):
                                                "inputCompatibility": {"method": "exact_git_objects", "objects": fixture.objects}})
         fixture.products = {"hap": fixture.root / "ohos/entry/build/default/outputs/default/entry-default-unsigned.hap",
                             "app": fixture.root / "ohos/build/outputs/default/qfli-default-unsigned.app"}
-        for kind, path in fixture.products.items():
+        for path in fixture.products.values():
             path.parent.mkdir(parents=True)
-            path.write_bytes(("real " + kind + " output fixture").encode())
+        runtime = self.runtime_fixture(fixture.root, fixture.root.parent / "native producer")
+        fixture.runtime = runtime
+        assets = {"assets/miri/" + path.name: path.read_bytes()
+                  for path in (fixture.root / "assets/miri").iterdir() if path.is_file()}
+        libraries = {path.name: path.read_bytes() for path in runtime.paths.values()}
+        fixture.entries = {"resources/rawfile/flutter_assets/" + name: data for name, data in assets.items()}
+        fixture.entries.update({"libs/arm64-v8a/" + name: data for name, data in libraries.items()})
+        fixture.entries.update({"libs/arm64-v8a/libflutter.so": b"engine", "libs/arm64-v8a/libapp.so": b"snapshot",
+                                "module.json": json.dumps({"app": source,
+                                  "module": {"name": "entry", "type": "entry"}}).encode(),
+                                "pack.info": b'{"preassemble":"independent"}'})
+        fixture.pack_info = {"summary": {"app": {"bundleName": source["bundleName"],
+                        "version": {"code": source["versionCode"], "name": source["versionName"]}},
+                        "modules": [{"distro": {"moduleType": "entry", "moduleName": "entry"}}]},
+                        "packages": [{"name": "entry-default", "moduleType": "entry"}]}
+        fixture.original_bytes = self.zip_bytes(fixture.entries, compression=zipfile.ZIP_STORED)
+        fixture.products["hap"].write_bytes(fixture.original_bytes)
+        fixture.nested_entries = dict(reversed(list(fixture.entries.items())))
+        fixture.nested_entries["pack.info"] = json.dumps(fixture.pack_info).encode()
+        fixture.nested_bytes = self.zip_bytes(fixture.nested_entries, compression=zipfile.ZIP_DEFLATED)
+        fixture.app_bytes = self.zip_bytes({"entry-default.hap": fixture.nested_bytes,
+                                          "pack.info": json.dumps(fixture.pack_info).encode()})
+        fixture.original_hap = fixture.root / "build/ohos-packaging-inputs/original-unsigned.hap"
+        fixture.canonical_hap = fixture.root / "build/ohos-packaging-inputs/canonical-unsigned.hap"
         return fixture
+
+    def freeze_ohos_fixture(self, fixture):
+        with patch.object(app, "ROOT", fixture.root):
+            original = app.freeze_ohos_original_hap(fixture.args, fixture.manifest)
+        fixture.products["app"].write_bytes(fixture.app_bytes)
+        return original
 
     def ohos_git_identity(self, fixture, directory, *arguments):
         if directory == fixture.args.flutter_root:
@@ -909,6 +962,14 @@ class OrchestrationContracts(unittest.TestCase):
                         self.assertTrue(Path(arguments[0]).is_absolute())
                         self.assertEqual(keywords["cwd"], fixture.root / "ohos")
                         self.assertNotIn("--no-pub", observed[-2])
+                        self.assertEqual(fixture.original_hap.read_bytes(), fixture.original_bytes)
+                        self.assertEqual(fixture.manifest["ohosOriginalHap"]["sha256"], support.sha256(fixture.original_hap))
+                        self.assertFalse(fixture.canonical_hap.exists())
+                        self.assertFalse(fixture.products["app"].exists())
+                        # PackageHap can overwrite the module output during
+                        # assembleApp. The pre-assembly copy must remain intact.
+                        fixture.products["hap"].write_bytes(fixture.nested_bytes)
+                        fixture.products["app"].write_bytes(fixture.app_bytes)
                     if failing_step and failing_step in arguments:
                         raise RuntimeError("simulated " + failing_step + " failure")
 
@@ -927,56 +988,189 @@ class OrchestrationContracts(unittest.TestCase):
                 if failing_step:
                     self.assertNotIn("ohosBuildProducts", fixture.manifest)
                     self.assertFalse((fixture.args.output / "reports/ohos-build-products.json").exists())
+                    self.assertFalse(fixture.canonical_hap.exists())
+                    if failing_step == "assembleApp":
+                        self.assertEqual(fixture.original_hap.read_bytes(), fixture.original_bytes)
+                    else:
+                        self.assertNotIn("ohosOriginalHap", fixture.manifest)
+                        self.assertFalse(fixture.original_hap.exists())
                 else:
                     self.assertEqual(len(observed), 3)
+                    self.assertEqual(fixture.products["hap"].read_bytes(), fixture.nested_bytes)
                     record = support.read_json(fixture.args.output / "reports/ohos-build-products.json")
                     self.assertEqual(record, fixture.manifest["ohosBuildProducts"])
+                    self.assertEqual(record["schemaVersion"], 2)
+                    self.assertEqual(record["originalHap"], fixture.manifest["ohosOriginalHap"])
                     retained = fixture.root / "build/app-intermediates/ohos-arm64"
+                    self.assertEqual(record["source"], self.source_tuple())
+                    self.assertEqual(record["sourceCommit"], self.source_tuple()["commit"])
+                    self.assertEqual(record["originalHap"]["buildIdentity"]["source"], self.source_tuple())
+                    self.assertEqual(record["products"]["hap"]["path"],
+                                     "build/ohos-packaging-inputs/canonical-unsigned.hap")
+                    self.assertEqual(fixture.original_hap.read_bytes(), fixture.original_bytes)
+                    self.assertEqual(fixture.canonical_hap.read_bytes(), fixture.nested_bytes)
+                    self.assertNotEqual(fixture.original_hap.read_bytes(), fixture.products["hap"].read_bytes())
+                    retained_paths = [fixture.original_hap, fixture.canonical_hap, fixture.products["app"]]
                     with tarfile.open(retained / "flutter-packaging-inputs.tar.gz") as archive:
-                        self.assertEqual(len(archive.getmembers()), 2)
-                        for path in fixture.products.values():
+                        self.assertEqual(len(archive.getmembers()), 3)
+                        for path in retained_paths:
                             self.assertEqual(archive.extractfile("payload/" + path.relative_to(fixture.root).as_posix()).read(), path.read_bytes())
+                        self.assertNotIn("payload/" + fixture.products["hap"].relative_to(fixture.root).as_posix(), archive.getnames())
+                    selection = support.read_json(retained / "selection.json")
+                    self.assertEqual(selection["uncompressedBytes"], sum(path.stat().st_size for path in retained_paths))
+                    self.assertEqual(selection["maxUncompressedBytes"], 4 * 1024**3)
+                    self.assertEqual(len(selection["files"]), 3)
                     provenance = support.read_json(retained / "provenance.json")
                     self.assertEqual(provenance["ohosBuildProducts"], record)
                     self.assertEqual(provenance["ohosSdk"], fixture.manifest["ohosSdk"])
                     self.assertEqual(fixture.manifest["intermediates"]["retentionDays"], 1)
 
     def test_ohos_packaging_inputs_reject_record_identity_path_and_byte_drift(self):
-        for mutation in ("source", "core", "flutter", "sdk", "native", "path", "file", "size", "hash", "bytes", "report"):
+        mutations = ("schema", "source", "source_tuple", "core", "flutter", "sdk", "native",
+                     "bundle", "source_app", "embedded_file", "embedded_size", "embedded_hash",
+                     "embedded_app", "embedded_original", "original_manifest", "original_identity", "report")
+        product_mutations = tuple(kind + "_" + field for kind in ("original", "hap", "app")
+                                  for field in ("path", "file", "size", "hash", "bytes"))
+        for mutation in mutations + product_mutations:
             with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as temporary:
                 fixture = self.ohos_build_fixture(temporary)
+                self.freeze_ohos_fixture(fixture)
                 with patch.object(app, "ROOT", fixture.root), \
                         patch.object(app, "git_value", side_effect=lambda directory, *args: self.ohos_git_identity(fixture, directory, *args)):
                     app.record_ohos_products(fixture.args, fixture.manifest)
                     record = fixture.manifest["ohosBuildProducts"]
-                    if mutation in ("source", "core", "flutter"):
+                    if mutation == "schema":
+                        record["schemaVersion"] = 1
+                    elif mutation in ("source", "core", "flutter"):
                         record[mutation + "Commit"] = "d" * 40
+                    elif mutation == "source_tuple":
+                        record["source"]["runId"] = "999"
                     elif mutation == "sdk":
-                        record["ohosSdk"] = {**record["ohosSdk"], "sha256": "d" * 64}
+                        record["ohosSdk"]["sha256"] = "d" * 64
                     elif mutation == "native":
-                        record["nativeRuntime"] = {**record["nativeRuntime"], "runId": "99"}
-                    elif mutation == "path":
-                        record["products"]["app"]["path"] = "ohos/build/outputs/../escape-unsigned.app"
-                    elif mutation == "file":
-                        record["products"]["app"]["file"] = "other-unsigned.app"
-                    elif mutation == "size":
-                        record["products"]["app"]["size"] = 0
-                    elif mutation == "hash":
-                        record["products"]["app"]["sha256"] = "0" * 64
-                    elif mutation == "bytes":
-                        fixture.products["app"].write_bytes(b"substituted valid-looking build product")
-                    if mutation == "report":
-                        report = {**record, "sourceCommit": "d" * 40}
-                    else:
-                        report = record
+                        record["nativeRuntime"]["runId"] = "99"
+                    elif mutation == "bundle":
+                        record["bundleIdentifier"] = support.APP_ID
+                    elif mutation == "source_app":
+                        record["sourceApp"]["versionCode"] = 1000000
+                    elif mutation.startswith("embedded_"):
+                        field = mutation[len("embedded_"):]
+                        field, value = {"file": ("file", "other.hap"), "size": ("size", 1),
+                                        "hash": ("sha256", "0" * 64), "app": ("appSha256", "0" * 64),
+                                        "original": ("originalPayload", {})}[field]
+                        record["embeddedHap"][field] = value
+                    elif mutation == "original_manifest":
+                        fixture.manifest["ohosOriginalHap"]["sha256"] = "0" * 64
+                    elif mutation == "original_identity":
+                        record["originalHap"]["buildIdentity"]["source"]["runAttempt"] = "2"
+                        fixture.manifest["ohosOriginalHap"] = copy.deepcopy(record["originalHap"])
+                    elif mutation in product_mutations:
+                        kind, field = mutation.split("_")
+                        row = record["originalHap"] if kind == "original" else record["products"][kind]
+                        if field == "bytes":
+                            path = fixture.root / row["path"]
+                            payload = bytearray(path.read_bytes())
+                            payload[-1] ^= 1
+                            path.write_bytes(payload)
+                        else:
+                            key, value = {"path": ("path", "build/ohos-packaging-inputs/../escape-unsigned.hap"),
+                                          "file": ("file", "other-unsigned.hap"), "size": ("size", row["size"] + 1),
+                                          "hash": ("sha256", "0" * 64)}[field]
+                            row[key] = value
+                        if kind == "original":
+                            fixture.manifest["ohosOriginalHap"] = copy.deepcopy(row)
+                    report = {**record, "sourceCommit": "d" * 40} if mutation == "report" else record
                     support.write_json(fixture.args.output / "reports/ohos-build-products.json", report)
                     with self.assertRaises(RuntimeError):
                         app.packaging_inputs(fixture.args, fixture.manifest)
+
+    def test_ohos_product_record_requires_an_independently_frozen_original(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            fixture = self.ohos_build_fixture(temporary)
+            fixture.products["app"].write_bytes(fixture.app_bytes)
+            with patch.object(app, "ROOT", fixture.root):
+                with self.assertRaisesRegex(RuntimeError, "Frozen original OHOS HAP"):
+                    app.record_ohos_products(fixture.args, fixture.manifest)
+            self.assertNotIn("ohosBuildProducts", fixture.manifest)
+            self.assertFalse(fixture.original_hap.exists())
+            self.assertFalse(fixture.canonical_hap.exists())
+            self.assertFalse((fixture.args.output / "reports/ohos-build-products.json").exists())
+
+    def test_ohos_freeze_rejects_preexisting_evidence_without_overwriting_it(self):
+        for existing in ("directory", "file", "link"):
+            with self.subTest(existing=existing), tempfile.TemporaryDirectory() as temporary:
+                fixture = self.ohos_build_fixture(temporary)
+                evidence = fixture.original_hap.parent
+                evidence.parent.mkdir(parents=True, exist_ok=True)
+                target = fixture.root / "preserved-evidence"
+                target.mkdir()
+                sentinel = target / "sentinel"
+                sentinel.write_bytes(b"preserve independent evidence")
+                if existing == "directory":
+                    evidence.mkdir()
+                    (evidence / "sentinel").write_bytes(sentinel.read_bytes())
+                elif existing == "file":
+                    evidence.write_bytes(sentinel.read_bytes())
+                else:
+                    try:
+                        evidence.symlink_to(target, target_is_directory=True)
+                    except OSError:
+                        self.skipTest("The hosted user lacks symlink privileges")
+                with self.assertRaisesRegex(RuntimeError, "reuse OHOS build-input evidence"):
+                    self.freeze_ohos_fixture(fixture)
+                self.assertEqual(sentinel.read_bytes(), b"preserve independent evidence")
+                if existing == "file":
+                    self.assertEqual(evidence.read_bytes(), sentinel.read_bytes())
+                else:
+                    self.assertEqual((evidence / "sentinel").read_bytes(), sentinel.read_bytes())
+                self.assertNotIn("ohosOriginalHap", fixture.manifest)
+
+    def test_ohos_installer_source_tuple_is_not_the_native_producer_tuple(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            fixture = self.ohos_build_fixture(temporary)
+            self.freeze_ohos_fixture(fixture)
+            with patch.object(app, "ROOT", fixture.root), \
+                    patch.object(app, "git_value", side_effect=lambda directory, *args: self.ohos_git_identity(fixture, directory, *args)):
+                app.record_ohos_products(fixture.args, fixture.manifest)
+                native = copy.deepcopy(fixture.manifest["nativeRuntime"])
+                paths = app.packaging_inputs(fixture.args, fixture.manifest)
+                self.assertEqual(set(paths), {fixture.original_hap, fixture.canonical_hap, fixture.products["app"]})
+                for field, environment_key, value in (
+                        ("repository", "GITHUB_REPOSITORY", "other/repository"),
+                        ("commit", "GITHUB_SHA", "d" * 40), ("ref", "GITHUB_REF", "refs/heads/feature"),
+                        ("event", "GITHUB_EVENT_NAME", "workflow_dispatch"),
+                        ("runId", "GITHUB_RUN_ID", "42"), ("runAttempt", "GITHUB_RUN_ATTEMPT", "2")):
+                    with self.subTest(field=field), patch.dict(os.environ, {environment_key: value}):
+                        with self.assertRaisesRegex(RuntimeError, "consumer (?:manifest source|repository).*(?:differs)"):
+                            app.packaging_inputs(fixture.args, fixture.manifest)
+                    self.assertEqual(fixture.manifest["nativeRuntime"], native)
+
+    def test_ohos_retention_budget_counts_original_canonical_and_app_together(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            fixture = self.ohos_build_fixture(temporary)
+            self.freeze_ohos_fixture(fixture)
+            with patch.object(app, "ROOT", fixture.root), \
+                    patch.object(app, "git_value", side_effect=lambda directory, *args: self.ohos_git_identity(fixture, directory, *args)):
+                app.record_ohos_products(fixture.args, fixture.manifest)
+                inputs = app.packaging_inputs(fixture.args, fixture.manifest)
+                self.assertEqual(len(inputs), 3)
+                self.assertEqual(app.MAX_INTERMEDIATE_BYTES, 4 * 1024**3)
+                total = sum(path.stat().st_size for path in inputs)
+                self.assertTrue(all(path.stat().st_size < total - 1 for path in inputs))
+                with patch.object(app, "MAX_INTERMEDIATE_BYTES", total - 1):
+                    with self.assertRaisesRegex(RuntimeError, "retained input byte bound"):
+                        app.packaging_inputs(fixture.args, fixture.manifest)
+                    with self.assertRaisesRegex(RuntimeError, "4 GiB bound"):
+                        app.archive_packaging_inputs(inputs, fixture.root / "oversized-inputs.tar.gz")
+                self.assertFalse((fixture.root / "oversized-inputs.tar.gz").exists())
+                with patch.object(app, "MAX_INTERMEDIATE_BYTES", total):
+                    self.assertEqual(set(app.packaging_inputs(fixture.args, fixture.manifest)), set(inputs))
 
     def test_ohos_output_discovery_rejects_missing_duplicate_and_linked_products(self):
         for mutation in ("missing", "duplicate", "link"):
             with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as temporary:
                 fixture = self.ohos_build_fixture(temporary)
+                self.freeze_ohos_fixture(fixture)
                 product = fixture.products["app"]
                 if mutation == "missing":
                     product.unlink()
