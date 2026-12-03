@@ -121,7 +121,8 @@ jobs:
             arch: x64
             os: macos-15-intel
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
+    # Preserve 120 minutes for the build after the bounded producer wait.
+    timeout-minutes: 240
     defaults:
       run:
         shell: bash
