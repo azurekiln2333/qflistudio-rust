@@ -1544,3 +1544,394 @@ parents `5042d4c7cdcf5aa81be73c54d3cd585cdd4dc169` and
 `df5eed3282eb2db73fe14144a22c46e5c25e0bed`. This entry is the final PR #3
 watcher update. No workflow controls, artifact downloads, local checks or Git
 writes were performed by the watcher.
+### PR #4 first Windows helper failures — 2026-12-03 11:32 UTC
+
+PR #4 event identity is confirmed: head
+`795b569f9f2e7a7e42170f62ac0b824c85b7a208`, base
+`0d3c6f9bbaf87825feda8e1ba3f38fc833d63a20`, advertised test merge
+`05a908ada6cf91b8ee33c70088b77a5e13c66d66`. The merge parents are ordered
+base then head. New event runs bind to the exact PR head/base: Cloud
+`47091960853`, App installers `47091960724`, Application quality
+`47091960676`, and Native runtime `47091961104`.
+
+The first failures are isolated to Windows helper contracts. Cloud Windows job
+`144202947971` failed at `11:12:41Z` in `Application helper suites when
+committed`; its preceding native/bootstrap/provenance/package regressions
+passed. Installer Windows orchestration job `144202947326` failed at
+`11:11:41Z` in `Check helper syntax and regression contracts`; its Ubuntu
+orchestration job `144202946633` passed. P2's triage identifies both Windows
+failures as the same test-fixture issue: `zipfile.writestr` normalizes the
+backslash traversal test member to a safe slash path on Windows. The expected
+`RuntimeError` is therefore not raised, followed by seven canonical-exists
+assertion cascades. This is a Windows helper-fixture failure, not evidence of
+an OHOS production provenance/package regression. P2 owns the repair. At this
+checkpoint the Cloud macOS helper job `144202947923` and Installer macOS
+orchestration job `144202947332` are still queued; the parent workflow APIs
+still show queued and complete logs are not available yet.
+
+Other PR #4 checks remain in progress: quality helper job `144202947342`
+succeeded, while quality core job `144202948178` is at exact-input OHOS asset
+selection. Native shared guest `144202948886` succeeded; Android ARM64
+`144206874618`, Android x64 `144206874500`, and OHOS x64 `144206874548` have
+succeeded. OHOS ARM64 `144206874542` is active and iOS ARM64 `144206874526` is
+queued. These are intermediate job results, not full workflow conclusions.
+
+Separately, main `0d3c6f9bbaf87825feda8e1ba3f38fc833d63a20` Native run
+`47082502379` is now success; main Cloud `47082502279` is success. Main
+quality `47082502464` remains active in the full root test step, and main
+App installers `47082502559` remains active with iOS, Android, and OHOS ARM64
+jobs unfinished. Main results remain separate from PR #4 event evidence.
+
+No workflow controls, artifact downloads, local checks or Git writes were
+performed. The watcher edited only this ledger entry; source remains frozen.
+### PR #4 and merged-main hosted progress — 2026-12-03 11:39 UTC
+
+PR #4 identity remains unchanged: head
+`795b569f9f2e7a7e42170f62ac0b824c85b7a208`, base
+`0d3c6f9bbaf87825feda8e1ba3f38fc833d63a20`, and advertised test merge
+`05a908ada6cf91b8ee33c70088b77a5e13c66d66` with ordered parents base then
+head. Cloud `47091960853` and App installers `47091960724` remain queued at the
+workflow level because their macOS helper jobs `144202947923` and
+`144202947332` are queued. The previously completed Windows failures remain
+at Cloud job `144202947971` and installer job `144202947326`; Ubuntu helper
+jobs passed. No new Windows failure or source issue is observed.
+
+PR #4 Native run `47091961104` has four successful jobs: shared guest
+`144202948886`, Android x64 `144206874500`, OHOS ARM64 `144206874542`, and
+OHOS x64 `144206874548`. Android ARM64 `144206874618` is also success. iOS
+ARM64 `144206874526` remains queued, so no native workflow conclusion exists.
+PR #4 Quality helper `144202947342` is success; core `144202948178` remains
+active at step 11, exact-input OHOS asset selection. No quality conclusion is
+established.
+
+On merged main `0d3c6f9bbaf87825feda8e1ba3f38fc833d63a20`, Application quality
+`47082502464` completed success at `11:32:25Z`, and Native runtime
+`47082502379` completed success at `11:30:10Z`. Main App installers
+`47082502559` remains in progress: six target jobs succeeded, including OHOS
+ARM64 `144175147616`; iOS ARM64 `144175147290` remains active at package
+verification. Main Cloud `47082502279` remains success. These main results are
+separate from PR #4's pull-request event checks.
+
+No workflow controls, artifact downloads, local checks or Git writes were
+performed. The watcher edited only this ledger entry; source remains frozen.
+### PR #4 failure boundary and merged-main completion — 2026-12-03 12:01 UTC
+
+PR #4 identity remains fixed at head
+`795b569f9f2e7a7e42170f62ac0b824c85b7a208`, base
+`0d3c6f9bbaf87825feda8e1ba3f38fc833d63a20`, and advertised merge
+`05a908ada6cf91b8ee33c70088b77a5e13c66d66` with ordered parents base then
+head. The four exact PR runs still bind that head and base.
+
+PR #4 App installers run `47091960724` is now **failure** at `11:42:40Z`.
+Ubuntu orchestration `144202946633` and macOS orchestration
+`144202947332` passed. Windows orchestration `144202947326` failed at
+`11:11:41Z`, and matrix expansion job `144225874275` was skipped. The final
+workflow failure is the same P2-owned Windows helper fixture defect already
+recorded, not an OHOS production package or provenance failure. Cloud run
+`47091960853` remains queued because macOS helper `144202947923` is queued,
+while its Windows helper `144202947971` remains failed and Ubuntu/policy jobs
+passed.
+
+PR #4 Native `47091961104` remains in progress. Shared guest
+`144202948886`, Android ARM64 `144206874618`, Android x64 `144206874500`,
+OHOS ARM64 `144206874542`, and OHOS x64 `144206874548` passed. iOS ARM64
+`144206874526` is active at step 8, `Build compiler, adapter and runtime
+package`; no native workflow conclusion exists. Quality `47091960676` remains
+in progress: helper `144202947342` passed, while core `144202948178` remains
+at step 11 exact-input OHOS asset selection.
+
+Merged main `0d3c6f9bbaf87825feda8e1ba3f38fc833d63a20` is now green for all
+four push workflows. Cloud `47082502279`, Quality `47082502464`, Native
+`47082502379`, and App installers `47082502559` all completed **success**.
+The seven installer target jobs passed: Linux `144175147418`, Windows
+`144175147752`, Android `144175147506`, iOS `144175147290`, OHOS ARM64
+`144175147616`, macOS x64 `144175147585`, and macOS ARM64 `144175148008`.
+Final package artifacts include `app-installer-linux-x64` `15707869214`,
+`app-installer-windows-x64` `15708735171`, `app-installer-android-arm64-x64`
+`15714356129`, `app-installer-ios-arm64` `15714356519`,
+`app-installer-ohos-arm64` `15714850104`, `app-installer-macos-x64`
+`15708148389`, and `app-installer-macos-arm64` `15709213864`.
+The merged-main quality report artifact is `application-quality-linux-x64`
+`15713427912`.
+
+No workflow controls, artifact downloads, local checks or Git writes were
+performed. The watcher edited only this ledger entry; source remains frozen.
+
+### Superseded PR #4 quality timeout — head 795b569, verified 2026-12-03 14:46 UTC
+
+Old Quality run `47091960676` completed **failure** at `13:15:21Z` for head
+`795b569f9f2e7a7e42170f62ac0b824c85b7a208`. Its core job `144202948178`
+checked out test merge `05a908ada6cf91b8ee33c70088b77a5e13c66d66`. The first
+failure was step 11, exact-input OHOS asset selection, at `13:15:12Z`:
+
+```text
+Runtime source: {"reason": "Timed out after 120 minutes waiting for matching runtime producer", "runId": null, "status": "timeout"}
+```
+
+The selector logged producer `47091961104` as queued at `11:15:12Z` and
+in progress at `11:51:46Z`. That producer eventually completed success at
+`13:42:18Z`, after the consumer's bounded wait expired. Format, analysis, and
+root-test steps subsequently failed closed with
+`Quality prepare did not complete; no check may pass`; their actual checks
+never executed. The finalizer failed too. This is a producer-wait timeout,
+not an observed formatter, analyzer, root-test, or OHOS payload failure.
+Helper job `144202947342` passed. This old-head result is separate from the
+Windows ZIP fixture failures and from the new `49ac14d` event. The successful
+old producer cannot satisfy acceptance for the changed PR head.
+
+### PR #4 changed-head helper recovery — 2026-12-03 14:46 UTC
+
+Current PR #4 head is `49ac14d994bf0f3b8ad0fdb5d10cda86dabe3b42`, base
+`0d3c6f9bbaf87825feda8e1ba3f38fc833d63a20`. The advertised test merge is
+`2560e697994ead4863337bf31c2edf5fffd867a5`; the immutable commit API confirms
+ordered parents base then head. Cloud policy checkout job `144323762944`
+logged that exact merge. All four new runs are attempt 1 `pull_request`
+events for PR #4 with this exact head/base:
+
+| Workflow | New run | State at checkpoint |
+| --- | --- | --- |
+| Cloud checks | `47126366997` | success at `14:26:09Z` |
+| Native runtime | `47126367146` | in progress |
+| Application quality | `47126366970` | in progress |
+| App installers | `47126367016` | in progress |
+
+Cloud policy `144323762944` and Windows/Ubuntu/macOS contracts
+`144323763306`, `144323763380`, `144323763612` all passed. The Windows log
+confirms 291 native/helper tests and 228 application helper tests, each
+`OK (skipped=1)`; `test_ohos_zip_safety_is_checked_at_each_archive_layer`
+passed. All three installer orchestration jobs also passed: macOS
+`144323762787`, Windows `144323763144`, Ubuntu `144323763636`. P2 independently
+read all six OS helper logs and reported 228 tests and the ZIP-safety
+regression passing in each. This establishes recovery of the earlier Windows
+fixture failure at the new head, not final installer acceptance.
+
+Quality helper `144323763166` passed. Core job `144323762621` remains at
+step 11, exact-input OHOS asset selection. Native shared guest `144323762795`,
+Android x64 `144326132141`, Android ARM64 `144326132286`, and OHOS x64
+`144326132091` passed. OHOS ARM64 `144326132312` is still finishing and iOS
+ARM64 `144326132077` is building at step 8. No new-head job failure is observed.
+
+| Installer target | Job ID | State at checkpoint |
+| --- | --- | --- |
+| Linux x64 | `144324240494` | success |
+| Windows x64 | `144324240451` | success |
+| macOS x64 | `144324240524` | success |
+| macOS ARM64 | `144324240546` | success |
+| Android ARM64/x64 | `144324240488` | active at native-runtime selection, step 15 |
+| iOS ARM64 | `144324240367` | active at native-runtime selection, step 15 |
+| OHOS ARM64 | `144324240619` | active at native-runtime selection, step 15 |
+
+P2 owns the OHOS installer job's detailed log review. P3 retains overall
+workflow and seven-target observation. The cross-app task and its Temp
+worktree are outside this rollout watcher's scope. Observed watcher identity
+is `newapi/gpt-6.1-sol`, reasoning `max`. No source edits, Git writes, CI
+controls, local executable checks, or artifact downloads were performed.
+
+### PR #4 final changed-head evidence — verified 2026-12-03 16:51 UTC — FROZEN
+
+P3 recovery assignment from coordinator `w6C:p1` supersedes the previous
+checkpoint's log-review split for this final entry. P3 owns only this ledger.
+The recovered session environment confirms `PI_PROVIDER=newapi`,
+`PI_MODEL=gpt-6.1-sol`, `PI_REASONING_LEVEL=max` and pane `w6C:p3`.
+Read-only local Git inventory confirms the assigned branch and HEAD below.
+The existing ledger edits and untracked `icon/` remain preserved.
+
+#### Immutable source and final workflow conclusions
+
+PR #4 remains **OPEN** at head
+`49ac14d994bf0f3b8ad0fdb5d10cda86dabe3b42`, base
+`0d3c6f9bbaf87825feda8e1ba3f38fc833d63a20`. The tested merge is
+`2560e697994ead4863337bf31c2edf5fffd867a5`; the immutable Git commit API
+confirms ordered parents `[base, head]`. The failed OHOS job's own checkout
+log independently records the full merge at `14:25:37.7568819Z` and identifies
+`Merge 49ac14d... into 0d3c6f9...`. Quality core checkout logs agree.
+All four runs below are attempt 1 `pull_request` events created at
+`2026-12-03T14:24:48Z` for this exact head.
+
+| Workflow | Run ID | Final conclusion | Run `updated_at` |
+| --- | --- | --- | --- |
+| Cloud checks | `47126366997` | success | `2026-12-03T14:26:09Z` |
+| Native runtime | `47126367146` | success | `2026-12-03T15:19:50Z` |
+| Application quality | `47126366970` | success | `2026-12-03T15:21:26Z` |
+| App installers | `47126367016` | **failure** | `2026-12-03T15:32:18Z` |
+
+The six OS application-helper passes (228 tests each, with platform skips)
+remain recorded in the preceding checkpoint. All three installer
+orchestration jobs passed. The earlier Windows ZIP fixture failures and
+quality timeout at head `795b569` remain historical, separate results.
+Main `0d3c6f9` retains its separately recorded four successful push workflows;
+those passes do not establish acceptance for this PR head.
+
+#### First OHOS failure — original versus nested HAP payload
+
+The sole failed installer target is `ohos/arm64`, job `144324240619`.
+Its first failed step is **19, Build release application**, at
+`2026-12-03T15:25:39Z`. The exact first error and traceback conclusion are:
+
+```text
+2026-12-03T15:25:39.3648006Z ##[error]Stage build failed; see build-failure.txt
+OHOS nested HAP payload differs from the frozen original: resources/rawfile/flutter_assets/fonts/MaterialIcons-Regular.otf
+2026-12-03T15:25:39.3680733Z Traceback (most recent call last):
+2026-12-03T15:25:39.3747896Z RuntimeError: OHOS nested HAP payload differs from the frozen original: resources/rawfile/flutter_assets/fonts/MaterialIcons-Regular.otf
+2026-12-03T15:25:39.3905297Z ##[error]Process completed with exit code 1.
+```
+
+The hosted stack binds the failure to:
+
+```text
+app_build.py:1607 <module> -> :1594 main -> :1241 build
+  -> :1276 build_release -> :1123 record_ohos_products
+package_installer.py:276 reconcile_ohos_hap
+  -> :674 verify_ohos_pair -> :199 compare_ohos_hap_payloads
+  -> :49 require / RuntimeError
+```
+
+This is the build-stage pair verification of the frozen original HAP against
+the APP's nested HAP. The failing predicate compares uncompressed member size
+and content identity. The hosted console does not print the two font sizes or
+checksums, so the reason for the font change is unestablished.
+
+Both package-build commands had already succeeded:
+
+```text
+2026-12-03T15:23:47.0869323Z ✓ Built build/ohos/hap/entry-default-unsigned.hap (359.3MB).
+2026-12-03T15:23:48.7391873Z + .../command-line-tools/bin/hvigorw --mode project -p product=default -p buildMode=release assembleApp --no-daemon
+2026-12-03T15:25:35.6539113Z > hvigor [32mFinished ::assembleApp... after 1 ms [39m
+2026-12-03T15:25:35.6539553Z > hvigor [32mBUILD SUCCESSFUL in 1 min 46 s 69 ms [39m
+```
+
+The APP assembly log also records `No signingConfig found for product default`.
+Successful APP assembly is established; pair payload verification failed
+approximately four seconds later. The first rejected member is the font
+above, rather than the permitted root `pack.info` replacement.
+
+#### Verified stage and publication boundaries
+
+| OHOS step | Final result | Evidence boundary |
+| --- | --- | --- |
+| 15, Resolve compatible native runtime | success | Finished `15:19:58Z` |
+| 16, Download selected native runtime archives | success | Hosted runner acquisition finished `15:20:01Z` |
+| 17, Verify and install native payload | success | Finished `15:20:03Z`; separate from application pair verification |
+| 18, Prepare pinned Flutter SDK | success | Finished `15:21:53Z` |
+| 19, Build release application | **failure** | HAP and APP assembly completed; original/nested payload check rejected the font |
+| 20, Package and verify installer | **skipped** | No staged installer verification executed |
+| 21, Finalize status, provenance and checksums | success | Ran with logged `JOB_STATUS: failure` |
+| 22, Upload reports and verified packages | success | Uploaded failed diagnostics under the usual artifact name |
+| 23, Upload bounded Flutter packaging inputs and provenance | success, no upload | Log says no files found in `build/app-intermediates/ohos-arm64/` |
+
+Source review at the assigned HEAD explains these boundaries.
+`package_installer.py:276` verifies the temporary nested HAP before canonical
+promotion at line 278. The reported exception occurs before that promotion.
+`app_build.py:1123` must return before it writes the verified build-product
+record. `app_build.py:1276` records the pair before retaining intermediates.
+The failed call therefore establishes neither a verified canonical HAP nor
+an accepted HAP/APP pair or retained packaging-input archive.
+
+`app_build.py:1477` defines the finalizer. With `JOB_STATUS=failure`, its
+required-stage guard rejects publication, invalidates package candidates,
+sets failed status and writes failure reports/checksums. It raises a new
+finalization error only when the incoming job status was `success`. Thus the
+successful finalizer step here records the existing failure; it does not
+convert the failed job or diagnostics into an accepted installer.
+
+#### Seven final installer outcomes and artifact metadata
+
+Each of the six successful targets passed steps 19–23, including package
+verification, finalization and upload. Job `completed_at` values below are
+API job completion times, separate from upload log timestamps.
+
+| Target | Job ID | Conclusion | Job `completed_at` |
+| --- | --- | --- | --- |
+| Linux x64 | `144324240494` | success | `2026-12-03T14:29:47Z` |
+| Windows x64 | `144324240451` | success | `2026-12-03T14:30:59Z` |
+| macOS x64 | `144324240524` | success | `2026-12-03T14:38:49Z` |
+| macOS ARM64 | `144324240546` | success | `2026-12-03T14:38:41Z` |
+| Android ARM64/x64 | `144324240488` | success | `2026-12-03T15:26:39Z` |
+| iOS ARM64 | `144324240367` | success | `2026-12-03T15:32:17Z` |
+| OHOS ARM64 | `144324240619` | **failure** | `2026-12-03T15:25:50Z` |
+
+The installer artifacts API reports 13 unexpired artifacts: seven archives
+with the `app-installer-` prefix and six selected-input archives. The OHOS
+prefix names a failure report, so it does not count as a seventh accepted
+installer. All hashes below are uploaded GitHub archive digests, not the
+checksums of individual package files.
+
+| Artifact name | ID | Archive bytes | Archive SHA-256 | Disposition |
+| --- | --- | --- | --- | --- |
+| `app-installer-linux-x64` | `15732074409` | 24,082,297 | `11485c02fe3d8a29a2b6c21b0aee932ada9126168506b0a1aa0a444b0ae162f4` | Successful hosted package verification/upload |
+| `app-installer-windows-x64` | `15733026499` | 18,847,906 | `c7335cc335a11006c663be8d5d69df6e63e4de0a9448b3d40f608b5680de3c47` | Successful hosted package verification/upload |
+| `app-installer-macos-x64` | `15732637837` | 19,226,172 | `56be99b53b68d26646cd2d066f9245730a6f73ca7fb298c12d62e115301f66d3` | Successful hosted package verification/upload |
+| `app-installer-macos-arm64` | `15733462901` | 17,836,548 | `70134513585d5f96aaa4d4598ae9dc6002b76eea3b3e86a9ed958871ace14ea7` | Successful hosted package verification/upload |
+| `app-installer-android-arm64-x64` | `15740821764` | 196,972,446 | `07c7b19b9d1a01c57f347ea3f4ed09bcd7f9d0037d9754c88560821822aaf60e` | Successful hosted package verification/upload |
+| `app-installer-ios-arm64` | `15744125934` | 92,740,052 | `37ae98e2a7f816aa396a7bdc8dd31959f997d4213e4c7cc9c1cb04fcbd338705` | Successful hosted package verification/upload |
+| `app-installer-ohos-arm64` | `15740272462` | 779,757 | `7294210033ed709d04986341f5617f4befab3a0b03a7dc74bde6840901e01933` | **Failed diagnostics; no accepted HAP/APP installer** |
+
+All seven archives expire on `2026-12-17`. The six one-day packaging-input
+archives expire on `2026-12-04`: Linux `15732039436`, Windows `15733001549`,
+macOS x64 `15732728012`, macOS ARM64 `15734492401`, Android `15740512185`,
+iOS `15745340380`. No OHOS intermediate artifact exists in this run's API
+inventory, consistent with its explicit no-files upload log.
+
+#### Native and quality success remain separate acceptance evidence
+
+All six Native jobs succeeded: shared guest `144323762795`, iOS ARM64
+`144326132077`, OHOS x64 `144326132091`, Android x64 `144326132141`, Android
+ARM64 `144326132286`, and OHOS ARM64 `144326132312`. Native workflow success
+establishes runtime production and does not establish the failed application
+HAP/APP payload acceptance.
+
+Quality helper `144323763166` and core-bound job `144323762621` both succeeded.
+The core job explicitly consumed same-event producer `47126367146` through
+`QUALITY_ASSET_RUN_ID`. Hosted logs confirm matching expected and downloaded
+archive digests for OHOS ARM64 artifact `15734262953` (86,389,749 bytes,
+SHA-256 `c008cbb35057c9c2ce72ab10d60bafc1f7f8f2b73ae4c9370398103fb161ec23`)
+and OHOS x64 artifact `15733214250` (86,139,273 bytes, SHA-256
+`9fb9ece0e167122e97923f68936a1d8570b1d37f8a814b9d257ca33f18b77df6`).
+Both runtime artifacts remain unexpired until `2026-12-17`.
+Actual quality-stage evidence is:
+
+```text
+2026-12-03T15:20:16.0495121Z Formatted 46 files (0 changed) in 0.21 seconds.
+2026-12-03T15:20:32.9906272Z No issues found! (ran in 15.0s)
+2026-12-03T15:21:21.1075611Z {"success":true,"type":"done","time":45401}
+```
+
+Quality report `application-quality-linux-x64`, artifact `15739228960`, is
+333,521 bytes, SHA-256
+`8f67f6a2a6631d09e2a16f0cc3436c8504ac2d2f4ff1faeb96bd1abd86e24017`,
+unexpired until `2026-12-17T15:21:22Z`. Formatting, analysis and the full root
+suite passed at the current merge; installer, production-signing and device/UI
+acceptance retain their own boundaries.
+
+#### Evidence access, coordinator handoff and freeze
+
+Read-only evidence commands include:
+
+```text
+gh run list --repo azurekiln2333/qflistudio-rust --branch feat/product-rollout-20261202 --commit 49ac14d994bf0f3b8ad0fdb5d10cda86dabe3b42 --limit 10 --json databaseId,workflowName,headSha,event,status,conclusion,createdAt,updatedAt
+gh api repos/azurekiln2333/qflistudio-rust/git/commits/2560e697994ead4863337bf31c2edf5fffd867a5
+gh api repos/azurekiln2333/qflistudio-rust/actions/runs/47126367016
+gh api repos/azurekiln2333/qflistudio-rust/actions/runs/47126367016/jobs?per_page=100
+gh api repos/azurekiln2333/qflistudio-rust/actions/jobs/144324240619
+gh api repos/azurekiln2333/qflistudio-rust/actions/jobs/144324240619/logs
+gh run view 47126367016 --repo azurekiln2333/qflistudio-rust --job 144324240619 --log-failed
+gh api repos/azurekiln2333/qflistudio-rust/actions/runs/47126367016/artifacts?per_page=100
+gh api repos/azurekiln2333/qflistudio-rust/actions/jobs/144323762621/logs
+gh pr view 4 --repo azurekiln2333/qflistudio-rust --json number,state,headRefOid,baseRefOid,mergeCommit,url
+```
+
+An initial job-metadata read reached its command timeout. Additional direct
+metadata reads hit TLS handshake timeouts. Bounded subsequent read-only
+requests recovered the required job, log, exact-head workflow rollup, commit
+parents, artifact inventory and current PR state. No persistent evidence
+blocker remains, and no capacity/model fallback occurred.
+
+The first failure, exact source tuple, complete traceback chain and finalizer/
+diagnostics boundary were sent to coordinator `w6C:p1` through Herdr;
+delivery returned `type: agent_prompted`. This completes the assigned final
+evidence append. **Ledger FROZEN after this entry. PR #4 is not ready to
+merge because App installers failed.** Source repair and any CI controls
+remain with the coordinator. P3 performed no local executable checks, source
+changes, package-artifact downloads or Git/CI writes. Production signing and
+device/UI acceptance are not established by these runs.
+
