@@ -103,3 +103,54 @@ or CI control ran. Source review is not a hosted validation pass.
 After publication, the coordinator records checkout SHA, run ID, attempt, job
 conclusion, candidate-lock SHA-256 and test count from the real hosted job.
 Failure logs must be inspected and corrected before this check is accepted.
+
+## 2026-12-04 hosted lock source capture
+
+Run `47213875797`, attempt `1`, completed successfully on the GitHub-hosted
+Ubuntu 24.04 runner. Job `144638104543` (`Hosted parser bootstrap`) passed
+20 driver-helper tests and all 10 parser tests, with zero failed or ignored
+parser tests. Its event was ordinary `pull_request` for PR 5 in
+`azurekiln2333/qflistudio-rust`.
+
+The run head was `577e349220fe07f27e0a34f94e8b47956eefad8a`. The actual
+checked-out and reported source was merge commit
+`601a69163598bc702578dcd733baeae07cc7453e`, whose immutable Git commit API
+parents are ordered as follows:
+
+1. Base `0d3c6f9bbaf87825feda8e1ba3f38fc833d63a20`.
+2. Head `577e349220fe07f27e0a34f94e8b47956eefad8a`.
+
+These identities agree with the run's PR metadata. Checkout logs selected
+`refs/remotes/pull/5/merge`; the hosted `HEAD == GITHUB_SHA` guard passed.
+The compiler log reports Rust `1.98.1`, commit
+`48a229ceaefd4985c50990b14116b6d856af0985`.
+
+The actual `BEGIN REVIEWABLE native/toolchain_driver/Cargo.lock` through
+`END REVIEWABLE native/toolchain_driver/Cargo.lock` log interval supplied
+the new versioned source file. Capture removed only GitHub job/step/timestamp
+prefixes and the enclosing markers. The source uses UTF-8, LF lines and a
+final LF. No artifact was downloaded or opened.
+
+Hosted log SHA-256 for the captured Cargo.lock:
+`4a44fc41c89f4d3eeaf23e8d64571724e628f88a9ddec21c9bf532b4ff09c711`.
+
+The lock has one standalone root (`qfli_toolchain_driver` `0.1.0`) and
+12 registry packages. Source reading compared every registry package's name,
+version, source and checksum with the committed adapter lock, blob
+`9247ce11add390f96c29b3ec5a5fd1521a09d685`. GitHub's exact merge contents
+API and the run-head Git object identify that same baseline blob. The direct
+pins remain `serde 1.0.228`, `serde_json 1.0.149` and `libc 0.2.186`; all
+registry entries retain the reviewed crates.io source and checksums.
+
+The earlier `metadata --no-deps` preparation description above records the
+initial slice. Run `47201917950` exposed that it did not produce the required
+resolved lock. P5 removed that flag while retaining exact lock validation.
+Successful run `47213875797` used the corrected full standalone resolution.
+
+This capture supplies reviewed hosted-generated source for coordinator
+commit. The source-file copy has not established committed-lock builds or
+driver/device execution. The coordinator must publish it and inspect new
+exact-source hosted validation before accepting the committed lock gate.
+Local work for this capture was GitHub metadata/log inspection, immutable Git
+source reading and the two authorized source/evidence edits. No local Cargo,
+test, syntax, lint, build, dependency installation or Git/CI write ran.
