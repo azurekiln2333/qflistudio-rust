@@ -8,6 +8,7 @@ Core acceptance, provenance authentication, APK, or Next-UID gate evidence.
 import copy
 import hashlib
 import json
+import mmap
 import os
 from pathlib import Path
 import struct
@@ -18,6 +19,7 @@ from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
 import prepare_inputs as package
+from package_miri_runtime import cstring
 
 
 def setUpModule():
@@ -341,6 +343,25 @@ class ProjectionTests(unittest.TestCase):
 
 
 class NativeAndAssetTests(unittest.TestCase):
+    def test_native_cstring_bytes_and_mmap_use_identical_search_bounds(self):
+        raw = b"prefix\0libexample.so\0unterminated"
+        with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as folder:
+            path = Path(folder) / "native-strings.bin"
+            path.write_bytes(raw)
+            with path.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as mapped:
+                for label, data in (("bytes", raw), ("mmap", mapped)):
+                    with self.subTest(storage=label):
+                        self.assertEqual(cstring(data, 7), "libexample.so")
+                        self.assertEqual(cstring(data, 7, 21), "libexample.so")
+                        with self.assertRaisesRegex(ValueError, "Unterminated native binary string"):
+                            cstring(data, 7, 20)
+                        with self.assertRaisesRegex(ValueError, "Unterminated native binary string"):
+                            cstring(data, 21)
+                        for offset in (-1, len(raw)):
+                            with self.subTest(offset=offset), self.assertRaisesRegex(
+                                    ValueError, "Invalid native binary string offset"):
+                                cstring(data, offset)
+
     def test_elf_distinguishes_real_pie_properties_from_shared_objects(self):
         with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as folder:
             path = Path(folder) / package.DRIVER
