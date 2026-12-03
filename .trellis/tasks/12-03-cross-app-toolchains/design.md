@@ -50,8 +50,11 @@ design blob. Its source-level ACK authorizes the additive explicit-analysis
 root, isolated snapshot-run/argv/output APIs and Android descriptor boundary.
 It does not change the wire or establish native/device execution. Existing
 ABI-1 layouts, old symbols/source-parent behavior and OHOS limits stay intact.
-Implementations must deliver the plan's real hosted negative tests. The pending
-ASCII amendment remains unadopted until its immutable freeze receipt arrives.
+Implementations must deliver the plan's real hosted negative tests. The
+coordinator subsequently adopted official amendment 4 at
+`bd9a9e5fd29ed2fbdaef3309efb719ea43fcbfcd`; its exact objects and decoded
+opaque-ID rules are recorded in `research/amendment4-adoption.md`. This does
+not change the ABI/root proposal or turn its source ACK into execution proof.
 
 ## Receipt dependencies
 
