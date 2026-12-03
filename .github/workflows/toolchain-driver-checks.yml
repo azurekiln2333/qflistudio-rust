@@ -90,6 +90,8 @@ jobs:
           lock = work / 'source/Cargo.lock'
           lock_bytes = lock.read_bytes()
           shutil.copyfile(lock, results / 'Cargo.lock')
+          lock_sha256 = hashlib.sha256(lock_bytes).hexdigest()
+          print(f'Candidate Cargo.lock SHA-256: {lock_sha256}', flush=True)
           environment = command_environment(work, toolchain)
           environment['LD_LIBRARY_PATH'] = runner.env['LD_LIBRARY_PATH']
           cargo = [toolchain / 'bin/cargo', 'test', '--lib', '--locked', '--offline',
@@ -110,9 +112,11 @@ jobs:
               'sourceCommit': os.environ['GITHUB_SHA'],
               'runId': os.environ['GITHUB_RUN_ID'],
               'runAttempt': os.environ['GITHUB_RUN_ATTEMPT'],
-              'candidateCargoLockSha256': hashlib.sha256(lock_bytes).hexdigest(),
+              'candidateCargoLockSha256': lock_sha256,
+              'parserTestCount': len(tests),
               'parserTestsDiscovered': tests,
               'runtimeExecuted': False, 'deviceExecuted': False}
+          print(json.dumps(result, indent=2), flush=True)
           (results / 'parser-bootstrap.json').write_text(
               json.dumps(result, indent=2) + '\n', encoding='utf-8')
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as summary:
@@ -120,6 +124,7 @@ jobs:
                   '### Hosted parser bootstrap\n\n'
                   f"Source `{result['sourceCommit']}`, run `{result['runId']}`, "
                   f"attempt `{result['runAttempt']}`.\n\n"
+                  f'Candidate Cargo.lock SHA-256: `{lock_sha256}`.\n\n'
                   f"Passed {len(tests)} discovered parser tests with `--lib --locked --offline`. "
                   'Ignored tests were included. The generated candidate Cargo.lock is '
                   'in the review markers and diagnostic artifact.\n\n'

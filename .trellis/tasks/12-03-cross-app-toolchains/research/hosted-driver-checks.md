@@ -67,6 +67,8 @@ source for parser tests.
   candidate Cargo.lock and its SHA-256 on GitHub for 14 days under artifact
   `toolchain-driver-parser-diagnostics`. No artifact download or repository
   auto-commit is part of this workflow.
+  Print the candidate hash before parser execution and the result metadata
+  after success so the coordinator can review them through hosted logs.
 
 All compiler/cache/test output stays below `RUNNER_TEMP`. The artifact contains
 diagnostics and lock source, not compiler caches or Android package outputs.
