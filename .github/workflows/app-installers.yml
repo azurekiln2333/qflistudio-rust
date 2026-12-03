@@ -123,7 +123,7 @@ jobs:
             arch: x64
             os: macos-15-intel
     runs-on: ${{ matrix.os }}
-    # Preserve the original build budget after the bounded native-producer wait.
+    # Preserve 120 minutes for the build after the bounded producer wait.
     timeout-minutes: 240
     defaults:
       run:

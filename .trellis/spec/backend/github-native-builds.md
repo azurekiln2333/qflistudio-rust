@@ -16,13 +16,10 @@ has its own [core/SDK, byte-provenance and packaging contract](./github-app-buil
 Actual application validation remains pending.
 `main` is the repository's sole development and GitHub default branch.
 Push builds target `main`; manual dispatch includes optional macOS builds.
-Ordinary `pull_request` targeting main runs the full shared guest and five
-mobile builds, without PR path filtering. Both producer checkouts disable
-persisted credentials and assert HEAD equals GITHUB_SHA. Keep the default PR
-merge checkout. REST run.head_sha identifies the PR branch head and is not the
-actual merge checkout stamped in ci-build.json. Consumers verify merge parents
-and exact input objects under the application CI contract; mutable associated
-PR projections are not historical checkout receipts.
+Ordinary `pull_request` targeting main runs the shared guest and five mobile
+targets without PR path filtering. Keep the default merge checkout without a
+head-ref override. The base-branch filter does not exclude fork producers;
+consumer selection independently rejects forks under the application contract.
 Before removing merged branches, prove every local and remote tip is an
 ancestor of the pushed `main`, then change the default branch before deletion.
 
@@ -41,6 +38,12 @@ under `-GuestSysroot`. Linux uses local paths and native LLVM executables.
 
 ## 3. Contracts
 
+- Both guest and runtime jobs disable persisted checkout credentials and
+  immediately require `HEAD == GITHUB_SHA`. Retain `contents: read`, no secrets
+  and no privileged PR trigger. Producer `ci-build.json` records the actual
+  workflow merge source SHA, run ID and attempt; REST `run.head_sha` identifies
+  the PR head, not that merge checkout. Consumers validate ordered merge parents
+  and exact input objects before accepting the producer.
 - Keep Rust version, compiler commit, source SHA and patch SHA centralized in
   `miri_build_support.py`. Do not weaken pinned identities for a green CI job.
 - Use a minimal pinned bootstrap toolchain without rustc-dev. Guest preparation
@@ -127,6 +130,10 @@ target-only fetch leaves host metadata unavailable offline, then the complete
 locked fetch makes that same metadata available from the shared cache. Validate
 workflow syntax and execute the workflow
 on actual requested hosts. Record run URL, commit and per-job conclusions.
+Review both checkout guards, disabled credentials, default checkout refs and
+ordinary PR trigger. Hosted logs must establish the actual merge checkout and
+producer source/run/attempt binding. A source review or native-only success
+does not establish application quality or installer acceptance.
 
 Dated execution evidence: Cloud checks `45894657274` at
 `a07511394cfc8a8079e226e37468c571b9d0ed1e` passed all four jobs. Each OS ran

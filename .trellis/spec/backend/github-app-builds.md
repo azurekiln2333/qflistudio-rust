@@ -211,36 +211,41 @@ acceptance. Helper source review alone cannot establish that acceptance.
 ### Runtime selection and producer-byte provenance
 
 `GH_TOKEN` is needed only for runtime metadata selection. Optional
-`RUNTIME_RUN_ID` or `--run-id` selects a positive run ID. Installer and quality
-share the same selector. A main consumer accepts a completed successful run
-from this repository and head repository, workflow `native-runtime.yml`,
-branch `main`, event `push` or `workflow_dispatch`. It may reuse an older main
-producer only when the exact input objects agree.
+`RUNTIME_RUN_ID` or `--run-id` selects a positive run ID under the same checks.
+Installer and quality share `select_runtime_source(repository, expected_inputs,
+required, explicit, rejection_path, source=None)`. A main consumer accepts only
+a successful same-repository and head-repository `native-runtime.yml` run on
+`main`, with event `push` or `workflow_dispatch`. Historical main producers
+remain eligible when exact input objects agree.
 
-A PR consumer parses bounded `GITHUB_EVENT_PATH` data and requires the same
-head/base repository, PR number, head ref and main base. `GITHUB_REF` must be
-`refs/pull/<number>/merge`. During selection, the immutable Git commit API must
-prove that `GITHUB_SHA` has ordered parents `[event base SHA, event head SHA]`.
-The producer event is ordinary `pull_request` with exactly that event head in
-REST `run.head_sha`. PR projections must agree, but they are mutable and cannot
-prove an earlier run's source. Bind `selection.sourceCommit` to the verified
-merge `GITHUB_SHA`, never to the REST head SHA. Do not reuse artifacts across
-changed PR heads or assign an old payload to a new merge commit.
+A PR consumer reads at most 1 MiB from a regular, non-symlink
+`GITHUB_EVENT_PATH`. Require same-repository head and base, PR number, main
+base and matching head/base refs. `GITHUB_REF` is `refs/pull/<number>/merge`.
+The immutable Git commit API must prove that current `GITHUB_SHA` has ordered
+parents `[event base SHA, event head SHA]`. The producer's ordinary
+`pull_request` event and REST `run.head_sha` must match that event head.
+Associated PR projections are consistency checks, not historical checkout
+proof. Bind `selection.sourceCommit` to verified merge `GITHUB_SHA`, not REST
+head SHA. Reject changed-head reuse and old payloads assigned to a new merge.
 
 Compare exact Git object identities for `native`, `scripts` and
-`.github/workflows/native-runtime.yml` to app inputs. Use a bounded 120-minute
-hosted wait with 30-second polling for the required producer. Among matching
-runs, the highest numeric run ID determines the result. Wait for that run if
-it is pending. Fail if it failed, was cancelled or timed out. A newer success
-supersedes an older failure and must pass artifact validation. Record rejected
-candidates and timeout details; no unexecuted result becomes a successful skip.
-Installer timeout is 240 minutes; quality timeout is 210 minutes.
+`.github/workflows/native-runtime.yml`. Inspect at most 100 candidate runs and
+choose the highest numeric compatible run ID, including pending and failed
+runs. Wait for the newest pending producer; fail on its terminal failure,
+cancellation or timeout without falling back to an older success. Use a
+120-minute polling deadline with sleeps of at most 30 seconds. API requests
+and retries have separate bounds; this deadline is checked after each metadata
+pass, not a hard wall-clock guarantee. Persist at most 200 redacted rejection
+rows. A selected producer must be completed successfully. The installer job timeout
+is 240 minutes, preserving its prior 120-minute execution budget after the
+bounded producer wait.
 
-Before installation and subsequent quality checks, reparse the current event
-and compare the persisted source binding and merge SHA without a network
-request. These stages receive no `GH_TOKEN`. Preserve the selected payload's
-source/run/attempt verification after download. Do not pass read tokens to
-build, analysis or test subprocesses.
+Persist `sourceBinding` with consumer repository, commit, ref, event, run ID
+and attempt. `validate_runtime_selection_source(selection, source=None)`
+replays the current source/event and PR merge binding offline before install
+and quality preparation/checks. These stages receive no read token and make
+no metadata request. Preserve downloaded `ci-build.json` source/run/attempt
+equality with the selected producer; keep tokens out of build/test processes.
 Require exactly one unexpired, nonempty artifact per required target, at most
 4 GiB each. Record run/attempt/source SHA, artifact IDs, digest and expiry.
 
@@ -453,11 +458,13 @@ Remove read tokens from check subprocess environments.
 
 Full root tests include real packaged OHOS manifest and asset assertions.
 Before restoring Dart dependencies, select both `native-runtime-ohos-arm64`
-and `native-runtime-ohos-x64` from one successful same-repository producer
-accepted by the main or strict same-merge PR contract above.
-Reuse the installer resolver's exact native/scripts/workflow Git-object
-comparison and artifact expiry/size checks. Keep Linux/x64 bootstrap identity;
-asset inputs do not change the quality execution platform.
+and `native-runtime-ohos-x64` from one successful producer accepted by the
+main or strict PR merge policy above. `resolve_quality_assets` delegates to
+`app.select_runtime_source`; it must not maintain a second selector. Revalidate
+selection and consumer source offline during install-assets, preparation and
+prepared checks. Keep Linux/x64 bootstrap identity; asset inputs do not change
+the quality execution platform. The application-quality job budget is 210
+minutes, preserving quality execution time after the producer polling period.
 
 `resolve-assets` emits `run_id` and `artifact_ids`. Supply `GH_TOKEN` only to
 that step and the ephemeral `github.token` only to the artifact download
@@ -572,9 +579,10 @@ root-test execution pass is established.
 | Missing or mismatched immutable migration pin/SDK identity, or stale paths | Fail preflight/bootstrap; quality reports blocked, not skipped success |
 | Root lacks either vendor override, or lock/resolved vendor path differs | Reject bootstrap or preparation; do not silently use registry packages |
 | Fork run, wrong source objects, expired runtime or bad checksum | Reject selection/install with source-bound diagnostics |
-| PR head/base/ref/repository or immutable merge parents differ | Reject before runtime selection or installation |
-| Historical REST PR projection changes | Do not rebind an older payload to the current merge |
-| Newest matching producer fails or bounded wait expires | Fail with diagnostics; no placeholder success |
+| PR repository, ref, head, base or ordered merge parents differ | Reject before selecting a producer |
+| Mutable PR projection or changed head is used as historical checkout proof | Reject payload rebinding |
+| Newest compatible producer fails or polling deadline expires | Fail with diagnostics; do not reuse older success |
+| Persisted consumer source or PR merge binding changes | Reject offline before installing or using selected bytes |
 | OHOS APP omits pack.info or its nested HAP differs | Reject both-package publication |
 | APP rewrites only root pack.info and ZIP encoding | Validate independent original payload, then publish its exact nested HAP |
 | APP changes any other HAP payload or original evidence changes | Reject build record, packaging and finalization |
@@ -640,10 +648,17 @@ corruption. Cover typed Boolean no-sign configuration and byte-exact restoration
 on success/failure. Assert actual intermediate archive bytes, per-file hashes,
 safe links, limits and partial-output removal.
 
-Assert that a newer successful compatible run supersedes an older failed or
-pending run in either API ordering, using IDs that distinguish numeric from
-lexical ordering. Preserve newest-run failed/cancelled/timed-out rejection and
-pending wait/timeout coverage.
+`test_runtime_source.py` must cover wrong PR repository/ref/head/base and
+ordered parents, mutable projections, changed-head reuse, explicit IDs,
+pending-to-success, deadline expiry and newest terminal failures. Test numeric
+newest ordering in both API orders with IDs that differ from lexical order.
+Assert a newer successful compatible run supersedes an older failed or pending
+run while newest-run failed, cancelled and timed-out results remain rejections.
+Keep payload source/run/attempt mutation regressions. Assert offline replay
+does not call GitHub. Quality tests must prove actual shared-selector delegation,
+absence of selection after failure, complete fixture `GITHUB_*` source fields
+and offline rejection after source/binding changes. Source review alone does
+not establish these hosted checks passed.
 
 Cover valid null/string Flutter notification frames, malformed/unknown arrays,
 notification-only streams, event bounds and nonzero process exits. Cover
