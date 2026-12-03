@@ -32,10 +32,26 @@ total process deadline and confirmed cleanup. Do not infer streaming stdin.
 ## Ownership
 
 - Coordinator: task/spec integration, commits, pushes, PRs, pin adoption and CI.
-- P4: `android/toolchain/` and the module design/validation report only.
-- P5: native driver/boundary design report first; source ownership follows the
-  reviewed file/interface plan. No edits to the rollout checkout.
-- P2/P3: continue rollout helper/OHOS and overall CI respectively until green.
+- P4: `android/toolchain/`, its report and the scoped Cloud test-discovery step.
+  After module freeze, P4 owns the additive adapter header, `src/lib.rs`,
+  `src/compiler_boundary.rs`, new `toolchain_abi_test.c` and ABI report.
+- P5: `native/toolchain_driver/`, `scripts/toolchain_driver_build.py`, its tests
+  and the native driver plan. P5 owns the single driver receipt/verifier used
+  by the module. No edits to the rollout checkout.
+- P2: independent module helper review, then the sole versioned
+  `toolchain/capabilities.json` source and its repository-delivery regression.
+- P3: rollout evidence ledger, frozen after handoff; then independent native
+  request-parser source review. No concurrent ownership of implementation.
+
+Next reviewed Rust proposal commit
+`c94f9d136b759efb95d6cfd35e9bdeecc7c637ce`, sections 2-9 of
+`research/native-driver-plan.md`, against frozen Next `2ceb001` and its exact
+design blob. Its source-level ACK authorizes the additive explicit-analysis
+root, isolated snapshot-run/argv/output APIs and Android descriptor boundary.
+It does not change the wire or establish native/device execution. Existing
+ABI-1 layouts, old symbols/source-parent behavior and OHOS limits stay intact.
+Implementations must deliver the plan's real hosted negative tests. The pending
+ASCII amendment remains unadopted until its immutable freeze receipt arrives.
 
 ## Receipt dependencies
 
