@@ -75,6 +75,12 @@ jobs:
               raise SystemExit(f'Missing mandatory native suites: {missing}')
           PY
           python -m unittest discover -s scripts -p 'test_*.py' -v 2>&1 | tee "$RUNNER_TEMP/qfli-check-results/native-tests.log"
+      - name: Android toolchain input regressions
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          test -f android/toolchain/test_prepare_inputs.py
+          python -m unittest discover -s android/toolchain -p test_prepare_inputs.py 2>&1 | tee "$RUNNER_TEMP/qfli-check-results/android-toolchain-tests.log"
       - name: Application helper suites when committed
         if: ${{ !cancelled() }}
         run: |
@@ -139,7 +145,7 @@ jobs:
           python - <<'PY'
           import ast, subprocess
           from pathlib import Path
-          roots = ('scripts', 'tool/ci', '.trellis/scripts', '.codex/hooks', '.trae/hooks')
+          roots = ('scripts', 'tool/ci', 'android/toolchain', '.trellis/scripts', '.codex/hooks', '.trae/hooks')
           paths = subprocess.check_output(['git', 'ls-files', '-z', '--', *roots]).decode().split('\0')
           count = 0
           for name in paths:
