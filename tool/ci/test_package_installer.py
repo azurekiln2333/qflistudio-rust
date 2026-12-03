@@ -666,7 +666,7 @@ class RuntimeArchiveTests(PackagingFixtures):
                                    for name, data in entries]
                     if mutation in ("traversal", "absolute", "backslash"):
                         entries.append(({"traversal": "../escape", "absolute": "/escape",
-                                         "backslash": "a\\escape"}[mutation], b"x"))
+                                         "backslash": "a/escape"}[mutation], b"x"))
                     elif mutation == "nul":
                         entries.append(("nul-fixture", b"x"))
                     elif mutation == "duplicate":
@@ -683,6 +683,19 @@ class RuntimeArchiveTests(PackagingFixtures):
                         entries.append(("encrypted-fixture", b"x"))
                     with mock.patch("warnings.warn"):
                         changed = self.zip_bytes(entries).getvalue()
+                    if mutation == "backslash":
+                        # Windows ZipInfo normalizes backslashes while writing.
+                        # Change both serialized headers, preserving their size.
+                        safe_name, unsafe_name = b"a/escape", b"a\\escape"
+                        self.assertEqual(len(safe_name), len(unsafe_name))
+                        self.assertEqual(changed.count(safe_name), 2)
+                        self.assertNotIn(unsafe_name, changed)
+                        changed = changed.replace(safe_name, unsafe_name)
+                        self.assertEqual(changed.count(unsafe_name), 2)
+                        self.assertNotIn(safe_name, changed)
+                        with zipfile.ZipFile(io.BytesIO(changed)) as archive:
+                            self.assertEqual(sum(row.orig_filename == "a\\escape"
+                                                 for row in archive.infolist()), 1)
                     if mutation == "nul":
                         changed = changed.replace(b"nul-fixture", b"nul\x00fixture")
                     if mutation == "encrypted":

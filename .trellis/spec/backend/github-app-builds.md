@@ -737,6 +737,11 @@ Cover root `pack.info` insertion/replacement plus changed compression/order,
 and prove every other member is unchanged. Reject changed, missing and extra
 payloads, mismatching nested/root `pack.info`, duplicate/colliding members,
 and each archive layer exceeding its member/expanded/metadata bounds. Assert
+malformed backslash names survive fixture serialization: Windows ZIP writers
+normalize them to slashes. Replace equal-length local/central header names
+after writing, assert both replacements and the decoded original filename,
+then exercise the real verifier on every archive layer.
+Assert
 the original copy is captured before mocked `assembleApp` rewrites its input,
 failed reconciliation produces no accepted record, and retention includes the
 independent original. Mutating a published pair and refreshing package-report
