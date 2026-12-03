@@ -97,8 +97,10 @@ class PackagingFixtures(unittest.TestCase):
 
     def ohos_products(self):
         runtime, assets, libraries = self.runtime()
-        source_app = {"bundleName": "com.azurekiln.qfli.rust", "versionCode": 1000000, "versionName": "1.0.0"}
-        write_json(self.root / "ohos/AppScope/app.json5", {"app": source_app})
+        source_app = {"bundleName": "com.azurekiln.qfli.rust", "versionCode": 1, "versionName": "1.0.0"}
+        write_json(self.root / "ohos/AppScope/app.json5", {"app": {
+            **source_app, "versionCode": 1000000}})
+        (self.root / "pubspec.yaml").write_text("version: 1.0.0+1\n", encoding="utf-8")
         entries = {"resources/rawfile/flutter_assets/" + name: data for name, data in assets.items()}
         entries.update({"libs/arm64-v8a/" + name: data for name, data in libraries.items()})
         entries.update({"libs/arm64-v8a/libflutter.so": b"engine", "libs/arm64-v8a/libapp.so": b"snapshot",
@@ -299,7 +301,56 @@ class RuntimeArchiveTests(PackagingFixtures):
         self.assertEqual(checks["embeddedNativeOutputHashes"], rows[0][2]["nativeOutputHashes"])
         self.assertEqual(checks["packInfoSchemaEvidence"]["summary"], fixture.pack_info["summary"])
         self.assertEqual(checks["packInfoSchemaEvidence"]["packages"], fixture.pack_info["packages"])
+        identity = packaging.ohos_app_identity(self.root)
+        self.assertEqual(identity, {"bundleName": "com.azurekiln.qfli.rust",
+                                   "versionCode": 1, "versionName": "1.0.0"})
+        self.assertEqual(read_json(self.root / "ohos/AppScope/app.json5")["app"]["versionCode"], 1000000)
+        self.assertEqual((self.root / "pubspec.yaml").read_text(encoding="utf-8"), "version: 1.0.0+1\n")
+        packaged_identity = checks["packInfoSchemaEvidence"]["summary"]["app"]
+        self.assertEqual(packaged_identity["bundleName"], identity["bundleName"])
+        self.assertEqual(packaged_identity["version"], {
+            "code": identity["versionCode"], "name": identity["versionName"]})
         self.assertEqual(fixture.runtime["schemaVersion"], 1)
+
+    def test_ohos_version_code_uses_flutter_numeric_minimum(self):
+        fixture = self.ohos_products()
+        for version in ("1.0.0+0", "1.0.0"):
+            with self.subTest(version=version):
+                (self.root / "pubspec.yaml").write_text(f"version: {version}\n", encoding="utf-8")
+                self.assertEqual(packaging.ohos_app_identity(self.root), {
+                    "bundleName": "com.azurekiln.qfli.rust",
+                    "versionCode": 1,
+                    "versionName": "1.0.0",
+                })
+
+    def test_hap_identity_mismatches_report_expected_and_observed(self):
+        fixture = self.ohos_products()
+        source_entries = copy.deepcopy(fixture.entries)
+        for name, field, value in (
+                ("bundle", "bundleName", "other.bundle"),
+                ("version_name", "versionName", "2.0.0"),
+                ("version_code", "versionCode", 2)):
+            with self.subTest(field=field):
+                fixture.entries = copy.deepcopy(source_entries)
+                module = json.loads(fixture.entries["module.json"])
+                module["app"][field] = value
+                fixture.entries["module.json"] = json.dumps(module).encode()
+                fixture.hap.write_bytes(self.zip_bytes(fixture.entries).getvalue())
+                self.rewrite_ohos_app(fixture)
+                with self.assertRaisesRegex(RuntimeError, "HAP application identity/version") as raised:
+                    self.package_ohos_fixture(fixture, self.root / ("stage-hap-" + name))
+                message = str(raised.exception)
+                self.assertIn('"expected"', message)
+                self.assertIn('"observed"', message)
+                self.assertIn('"versionCode": 1', message)
+                self.assertIn('"versionName": "1.0.0"', message)
+                if field == "bundleName":
+                    self.assertIn('"bundleName": "com.azurekiln.qfli.rust"', message)
+                    self.assertIn('"bundleName": "other.bundle"', message)
+                elif field == "versionCode":
+                    self.assertIn('"versionCode": 2', message)
+                else:
+                    self.assertIn('"versionName": "2.0.0"', message)
 
     def test_pack_info_empty_and_semantic_mismatches_fail(self):
         fixture = self.ohos_products()
@@ -307,8 +358,8 @@ class RuntimeArchiveTests(PackagingFixtures):
         mutations = {
             "empty": lambda info: info.clear(),
             "bundle": lambda info: info["summary"]["app"].update(bundleName=APP_ID),
-            "version_code": lambda info: info["summary"]["app"]["version"].update(code=1000001),
-            "version_type": lambda info: info["summary"]["app"]["version"].update(code="1000000"),
+            "version_code": lambda info: info["summary"]["app"]["version"].update(code=2),
+            "version_type": lambda info: info["summary"]["app"]["version"].update(code="1"),
             "version_name": lambda info: info["summary"]["app"]["version"].update(name="2.0.0"),
             "distro_type": lambda info: info["summary"]["modules"][0]["distro"].update(moduleType="feature"),
             "distro_name": lambda info: info["summary"]["modules"][0]["distro"].update(moduleName="other"),
@@ -323,8 +374,21 @@ class RuntimeArchiveTests(PackagingFixtures):
                 fixture.pack_info = copy.deepcopy(valid)
                 mutate(fixture.pack_info)
                 self.rewrite_ohos_app(fixture)
-                with self.assertRaisesRegex(RuntimeError, "pack.info"):
+                with self.assertRaisesRegex(RuntimeError, "pack.info") as raised:
                     self.package_ohos_fixture(fixture, self.root / ("stage-" + name))
+                if name in ("bundle", "version_code", "version_name"):
+                    message = str(raised.exception)
+                    self.assertIn('"expected"', message)
+                    self.assertIn('"observed"', message)
+                    self.assertIn('"code": 1', message)
+                    self.assertIn('"name": "1.0.0"', message)
+                    if name == "bundle":
+                        self.assertIn('"bundleName": "com.azurekiln.qfli.rust"', message)
+                        self.assertIn('"bundleName": "com.azurekiln.qfli.rustcore"', message)
+                    elif name == "version_code":
+                        self.assertIn('"code": 2', message)
+                    else:
+                        self.assertIn('"name": "2.0.0"', message)
 
     def test_app_rejects_missing_info_extra_hap_unsafe_and_wrong_nested_bytes(self):
         fixture = self.ohos_products()

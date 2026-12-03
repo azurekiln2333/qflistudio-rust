@@ -357,13 +357,17 @@ def ohos_app_identity(root):
     app = profile.get("app", {})
     require(isinstance(app, dict), "OHOS AppScope application metadata is malformed")
     identity = app.get("bundleName")
-    version_code, version_name = app.get("versionCode"), app.get("versionName")
     require(isinstance(identity, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+", identity),
             "OHOS source bundleName is missing or malformed")
-    require(type(version_code) is int and version_code > 0
-            and isinstance(version_name, str) and version_name,
-            "OHOS source AppScope version code/name is missing or malformed")
+    version = read_version(Path(root) / "pubspec.yaml")
+    version_name, separator, build_number = version.partition("+")
+    version_code = max(1, int(build_number)) if separator else 1
     return {"bundleName": identity, "versionCode": version_code, "versionName": version_name}
+
+
+def ohos_identity_diagnostic(label, expected, observed):
+    details = json.dumps({"expected": expected, "observed": observed}, sort_keys=True)
+    return f"{label}: {details}"
 
 
 def ohos_bundle_id(root):
@@ -394,11 +398,16 @@ def verify_ohos_hap(path, root, reports, arch):
         entries = ohos_archive_index(bundle)
         module = ohos_archive_json(bundle, entries, "module.json")
         app = module.get("app", {})
+        observed = ({key: app.get(key) for key in ("bundleName", "versionCode", "versionName")}
+                    if isinstance(app, dict) else app)
+        expected = {key: source_app[key] for key in ("bundleName", "versionCode", "versionName")}
         require(isinstance(app, dict) and app.get("bundleName") == source_app["bundleName"]
                 and type(app.get("versionCode")) is int
                 and app.get("versionCode") == source_app["versionCode"]
                 and app.get("versionName") == source_app["versionName"],
-                "HAP application identity/version differs from ohos/AppScope/app.json5")
+                ohos_identity_diagnostic(
+                    "HAP application identity/version differs from AppScope bundle and pubspec version",
+                    expected, observed))
         module_info = module.get("module", {})
         require(isinstance(module_info, dict) and module_info.get("name") == "entry" and module_info.get("type") == "entry",
                 "HAP module name/type must match the entry module")
@@ -416,14 +425,20 @@ def validate_ohos_pack_info(pack_info, module_info, source_app, nested_name):
     summary = pack_info.get("summary")
     require(isinstance(summary, dict), "OHOS APP pack.info summary is missing")
     summary_app = summary.get("app")
-    require(isinstance(summary_app, dict)
-            and summary_app.get("bundleName") == source_app["bundleName"],
-            "OHOS APP pack.info bundleName differs from AppScope")
+    require(isinstance(summary_app, dict), "OHOS APP pack.info app metadata is missing")
     version = summary_app.get("version")
-    require(isinstance(version, dict) and type(version.get("code")) is int
+    expected_version = {"code": source_app["versionCode"], "name": source_app["versionName"]}
+    observed_version = ({"code": version.get("code"), "name": version.get("name")}
+                        if isinstance(version, dict) else version)
+    expected_identity = {"bundleName": source_app["bundleName"], "version": expected_version}
+    observed_identity = {"bundleName": summary_app.get("bundleName"), "version": observed_version}
+    require(summary_app.get("bundleName") == source_app["bundleName"]
+            and isinstance(version, dict) and type(version.get("code")) is int
             and version.get("code") == source_app["versionCode"]
             and version.get("name") == source_app["versionName"],
-            "OHOS APP pack.info version differs from AppScope")
+            ohos_identity_diagnostic(
+                "OHOS APP pack.info identity/version differs from AppScope bundle and pubspec version",
+                expected_identity, observed_identity))
 
     require(isinstance(module_info, dict), "Nested HAP module metadata is missing")
     module_type, module_name = module_info.get("type"), module_info.get("name")

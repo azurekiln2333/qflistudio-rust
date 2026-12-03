@@ -289,7 +289,25 @@ Each recorded product must remain a regular file under its expected output
 directory with the original size and SHA-256. Rehashing a substituted pair
 does not replace this build-record comparison.
 
-Validate the APP's bounded `pack.info` against the source bundle ID/version
+The no-override Flutter command takes the effective version name/build number
+from `pubspec.yaml`. The pinned Flutter SDK writes `flutter.versionName` and
+`flutter.versionCode` to `ohos/local.properties`; its Hvigor plugin applies
+those fields to the in-memory app configuration during both package builds.
+Keep the bundle ID bound to `ohos/AppScope/app.json5`, but validate package
+versions against those effective Flutter inputs. The static AppScope version
+is not the generated package version: with AppScope code `1000000` and
+pubspec `1.0.0+1`, require generated code `1` and name `1.0.0`. Reject a wrong
+bundle or effective version with observed/expected diagnostic values. Do not
+derive the expected version from the package being verified. If command-line
+version overrides are introduced, bind them to the build record and verifier
+before accepting those outputs.
+
+`ohos_app_identity(root)` uses the existing numeric `read_version` contract:
+three numeric version components and an optional numeric build number.
+An absent build number or `+0` produces code `1`; positive numbers retain
+their numeric value. Reject source versions outside that supported grammar.
+
+Validate the APP's bounded `pack.info` against the source bundle ID/effective version
 and the HAP's entry module. Require one root-level nested HAP whose name maps
 to the package metadata and whose bytes equal the separately published HAP.
 Keep archive member, expanded-byte and metadata bounds. Finalization checks
@@ -508,8 +526,9 @@ root-test execution pass is established.
 | Fork run, wrong source objects, expired runtime or bad checksum | Reject selection/install with source-bound diagnostics |
 | PR head/base/ref/repository or immutable merge parents differ | Reject before runtime selection or installation |
 | Historical REST PR projection changes | Do not rebind an older payload to the current merge |
-| Exact producer fails or bounded wait expires | Fail with diagnostics; no placeholder success |
+| Newest matching producer fails or bounded wait expires | Fail with diagnostics; no placeholder success |
 | OHOS APP omits pack.info or its nested HAP differs | Reject both-package publication |
+| OHOS package bundle or effective pubspec version differs | Reject with expected/observed values; static AppScope version is not the expectation |
 | Producer hashes disagree, JNI-only corruption or extra payload | Reject before Flutter embedding |
 | OHOS typed properties malformed or build fails | Fail and restore both original config byte sequences |
 | iOS custom interpreter supplied as an empty, relative, missing or nonexecutable path | Fail the embed phase without trying a PATH fallback |
@@ -565,6 +584,11 @@ Apple source/final hashes, Windows producer paths, guest coverage and JNI-only
 corruption. Cover typed Boolean no-sign configuration and byte-exact restoration
 on success/failure. Assert actual intermediate archive bytes, per-file hashes,
 safe links, limits and partial-output removal.
+
+Assert that a newer successful compatible run supersedes an older failed or
+pending run in either API ordering, using IDs that distinguish numeric from
+lexical ordering. Preserve newest-run failed/cancelled/timed-out rejection and
+pending wait/timeout coverage.
 
 Cover valid null/string Flutter notification frames, malformed/unknown arrays,
 notification-only streams, event bounds and nonzero process exits. Cover
@@ -634,6 +658,10 @@ substituted valid package pairs and altered build-input identities. Exercise
 the real OHOS finalization path through the shared package verifier, including
 failure after staging. Verify `assembleApp --no-daemon` runs inside the typed
 no-sign context and both original configuration files restore after failures.
+Use a fixture whose static AppScope code differs from the pubspec build number.
+Assert that the HAP and APP accept the effective Flutter version together and
+reject wrong bundle IDs, version names, or version codes. Cover the pinned
+SDK's build-number normalization without trusting generated metadata as input.
 Require finalizer checksum/publication-failure cleanup assertions
 for both installer and quality reports. C's authored quality regressions cover
 private machine capture with separate stderr, redacted published logs, nonzero
