@@ -283,8 +283,14 @@ CLI spelling or environment flag alone is not this typed Hvigor contract.
 Build with `flutter build hap --release --target lib/main.dart
 --no-codesign --target-platform ohos-arm64`. Restore both original files byte
 for byte in `finally`, including on failure. Before leaving that same typed
-no-sign context, invoke the pinned SDK's absolute `hvigorw` with
-`--mode project -p product=default -p buildMode=release assembleApp --no-daemon`.
+no-sign context, invoke the pinned Flutter SDK's `flutter build app` with the
+same release, target, codesign and target-platform arguments as the HAP build.
+The pinned SDK forwards the complete Flutter build configuration to Hvigor's
+`assembleApp`, including icon tree-shaking, target ABIs and Dart defines.
+Do not substitute a direct Hvigor call with a partial property list: its Flutter
+plugin can rebuild different assets and native snapshots. Validate the pinned
+OHOS SDK wrapper, reject a project wrapper override and prepend the pinned
+command-line-tools bin directory to the shared HAP/APP environment PATH.
 Freeze a separate copy of the Flutter-produced HAP before `assembleApp` can
 rewrite module outputs. Bind that copy to its original size/hash, source,
 core, SDK and installed runtime inputs. Retain the assembled APP unchanged.
@@ -726,8 +732,13 @@ verification. OHOS regressions cover APP/HAP format
 selection, missing or mismatched pack.info fields, nested filename/byte drift,
 substituted valid package pairs and altered build-input identities. Exercise
 the real OHOS finalization path through the shared package verifier, including
-failure after staging. Verify `assembleApp --no-daemon` runs inside the typed
-no-sign context and both original configuration files restore after failures.
+failure after staging. Verify the pinned `flutter build hap` and `flutter build
+app` commands differ only in product kind and share their environment, pinned
+Hvigor PATH and typed no-sign context. Both original configuration files must
+restore after either build fails. Reject project wrapper overrides and a
+missing/unpinned SDK wrapper. A changed `MaterialIcons-Regular.otf` payload
+must still fail the independent original-versus-nested comparison; never widen
+the `pack.info` exception to accommodate a second build's changed inputs.
 Use a fixture whose static AppScope code differs from the pubspec build number.
 Assert that the HAP and APP accept the effective Flutter version together and
 reject wrong bundle IDs, version names, or version codes. Cover the pinned
