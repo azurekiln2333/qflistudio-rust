@@ -46,6 +46,9 @@ const INTERNAL_ERROR: u32 = 5;
 const BUSY_RETURN: i32 = 2;
 const MAX_INPUT: usize = 16 * 1024 * 1024;
 const MAX_CRATE_NAME: usize = 64;
+const MAX_PROGRAM_ARGS: usize = 64;
+const MAX_PROGRAM_ARG_BYTES: usize = 4096;
+const MAX_PROGRAM_ARGS_BYTES: usize = 16384;
 static COMPILER_LOCK: Mutex<()> = Mutex::new(());
 static COMPILER_BACKEND: Mutex<Option<BackendIdentity>> = Mutex::new(None);
 
@@ -93,6 +96,10 @@ pub struct QfliResult {
 pub struct QfliSession {
     source: String,
     sysroot: String,
+    project_root: Option<String>,
+    program_args: Vec<String>,
+    compiler_boundary: Option<Arc<CompilerBoundary>>,
+    toolchain: bool,
     backend_path: Option<String>,
     io: Arc<SessionIo>,
     result: Mutex<QfliResult>,
@@ -105,7 +112,7 @@ pub struct QfliSession {
     /// once the latch is set, so a call can never start on a session that
     /// `destroy` is already tearing down.
     owners: AtomicU32,
-    /// `Some` only for sessions created by `qfli_miri_create_analysis`.
+    /// `Some` only for sessions created by an analysis constructor.
     analysis: Option<AnalysisOptions>,
 }
 
@@ -138,6 +145,10 @@ struct SessionIo {
     max_blocks: Option<u64>,
     timeout: Duration,
     max_output: usize,
+    /// New toolchain sessions discard bytes beyond their retained prefix without
+    /// stopping the guest. Legacy sessions retain their original stop behavior.
+    toolchain_output: bool,
+    output_truncated: AtomicBool,
     /// See `max_blocks`: `None` means guest memory is not bounded (analysis).
     max_memory: Option<u64>,
 }
@@ -171,6 +182,10 @@ impl SessionIo {
         let available = bound.saturating_sub(total);
         outputs[channel].extend_from_slice(&bytes[..bytes.len().min(available)]);
         if bytes.len() > available {
+            if self.toolchain_output {
+                self.output_truncated.store(true, Ordering::Release);
+                return Ok(bytes.len());
+            }
             self.stop(LIMIT_REACHED, "session output limit reached");
             return Err(io::Error::other("session output limit reached"));
         }
@@ -267,6 +282,7 @@ impl Write for DiagnosticWriter {
 struct CompilerCallbacks {
     io: Arc<SessionIo>,
     backend_path: Option<String>,
+    program_args: Vec<String>,
     exit_code: i32,
     interpreted: bool,
     /// Shared compiler read boundary. Never optional: a boundary that could not
@@ -358,8 +374,10 @@ impl rustc_driver::Callbacks for CompilerCallbacks {
             return Compilation::Stop;
         }
         let (entry_id, entry_type) = miri::entry_fn(tcx);
+        let mut args = vec![tcx.sess.io.input.filestem().to_string()];
+        args.extend(self.program_args.iter().cloned());
         let config = MiriConfig {
-            args: vec![tcx.sess.io.input.filestem().to_string()],
+            args,
             embedded_session: Some(self.io.clone()),
             short_fd_operations: false,
             // Safe Rust may intentionally retain allocations (for example Box::leak).
@@ -475,6 +493,13 @@ fn new_session_io_with_fs(
     input: Vec<u8>, max_blocks: Option<u64>, timeout_ms: u64, max_output: usize,
     max_memory: Option<u64>, filesystem: Option<EmbeddedFileSystem>,
 ) -> Arc<SessionIo> {
+    new_session_io_with_policy(input, max_blocks, timeout_ms, max_output, max_memory, filesystem, false)
+}
+
+fn new_session_io_with_policy(
+    input: Vec<u8>, max_blocks: Option<u64>, timeout_ms: u64, max_output: usize,
+    max_memory: Option<u64>, filesystem: Option<EmbeddedFileSystem>, toolchain_output: bool,
+) -> Arc<SessionIo> {
     Arc::new(SessionIo {
         filesystem,
         stdin: Mutex::new(io::Cursor::new(input)),
@@ -485,14 +510,89 @@ fn new_session_io_with_fs(
         max_blocks,
         timeout: Duration::from_millis(timeout_ms),
         max_output,
+        toolchain_output,
+        output_truncated: AtomicBool::new(false),
         max_memory,
     })
+}
+
+fn valid_run_config(config: &QfliConfig) -> bool {
+    config.abi_version == ABI_VERSION && config.stdin_len <= MAX_INPUT
+        && (config.stdin_len == 0 || !config.stdin_data.is_null())
+        && config.max_basic_blocks != 0 && config.timeout_ms != 0
+        && (1024..=MAX_INPUT).contains(&config.max_output_bytes)
+        && config.max_guest_memory_bytes != 0
+}
+
+unsafe fn copy_program_args(argv: *const *const c_char, count: usize) -> Option<Vec<String>> {
+    if count > MAX_PROGRAM_ARGS || (count != 0 && argv.is_null()) {
+        return None;
+    }
+    let mut args = Vec::with_capacity(count);
+    let mut total = 0usize;
+    for index in 0..count {
+        let value = unsafe { *argv.add(index) };
+        if value.is_null() { return None; }
+        let value = unsafe { CStr::from_ptr(value) }.to_str().ok()?;
+        total = total.checked_add(value.len())?;
+        if value.len() > MAX_PROGRAM_ARG_BYTES || total > MAX_PROGRAM_ARGS_BYTES {
+            return None;
+        }
+        args.push(value.to_owned());
+    }
+    Some(args)
+}
+
+/// Additive toolchain-only entry. Unlike the editor's project constructor this
+/// never creates an EmbeddedFileSystem or changes the sealed input snapshot.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qfli_miri_create_snapshot_run(
+    config: *const QfliConfig, backend_path: *const c_char, project_root: *const c_char,
+    argv: *const *const c_char, argv_count: usize,
+) -> *mut QfliSession {
+    ffi_guard(ptr::null_mut(), || unsafe {
+        create_snapshot_session(config, backend_path, project_root, argv, argv_count)
+    })
+}
+
+unsafe fn create_snapshot_session(
+    config: *const QfliConfig, backend_path: *const c_char, project_root: *const c_char,
+    argv: *const *const c_char, argv_count: usize,
+) -> *mut QfliSession {
+    let Some(config) = (unsafe { config.as_ref() }) else { return ptr::null_mut() };
+    if !valid_run_config(config) { return ptr::null_mut(); }
+    let Some(source) = (unsafe { path_string(config.source_path) }) else { return ptr::null_mut() };
+    let Some(sysroot) = (unsafe { path_string(config.sysroot_path) }) else { return ptr::null_mut() };
+    let Some(project_root) = (unsafe { path_string(project_root) }) else { return ptr::null_mut() };
+    let Some(program_args) = (unsafe { copy_program_args(argv, argv_count) }) else { return ptr::null_mut() };
+    // Pin both roots and validate the entry BEFORE any backend identity claim.
+    // This path never canonicalizes the snapshot or follows a symlink.
+    let boundary = CompilerBoundary::for_toolchain(Path::new(&project_root), &source, &sysroot);
+    if boundary.failure().is_some() { return ptr::null_mut(); }
+    let Some((backend_path, identity)) = resolve_backend(backend_path, &sysroot) else {
+        return ptr::null_mut();
+    };
+    let input = if config.stdin_len == 0 { vec![] } else {
+        unsafe { std::slice::from_raw_parts(config.stdin_data, config.stdin_len) }.to_vec()
+    };
+    let io = new_session_io_with_policy(
+        input, Some(config.max_basic_blocks), config.timeout_ms,
+        config.max_output_bytes, Some(config.max_guest_memory_bytes), None, true,
+    );
+    if !claim_backend(identity) { return ptr::null_mut(); }
+    Box::into_raw(Box::new(QfliSession {
+        source, sysroot, project_root: Some(project_root), program_args,
+        compiler_boundary: Some(boundary), toolchain: true, backend_path, io,
+        result: Mutex::new(QfliResult { state: READY, exit_code: -1, basic_blocks: 0, peak_guest_memory_bytes: 0 }),
+        started: AtomicBool::new(false), owners: AtomicU32::new(0), analysis: None,
+    }))
 }
 
 unsafe fn create_session(
     config: *const QfliConfig, backend_path: *const c_char, project_root: *const c_char,
 ) -> *mut QfliSession {
     let Some(config) = (unsafe { config.as_ref() }) else { return ptr::null_mut() };
+    // All existing run validations and input bounds remain exact.
     if config.abi_version != ABI_VERSION || config.stdin_len > MAX_INPUT
         || (config.stdin_len != 0 && config.stdin_data.is_null())
         || config.max_basic_blocks == 0 || config.timeout_ms == 0
@@ -531,7 +631,8 @@ unsafe fn create_session(
     };
     if !claim_backend(identity) { return ptr::null_mut(); }
     Box::into_raw(Box::new(QfliSession {
-        source, sysroot, backend_path,
+        source, sysroot, project_root: None, program_args: Vec::new(),
+        compiler_boundary: None, toolchain: false, backend_path,
         io: new_session_io_with_fs(
             input, Some(config.max_basic_blocks), config.timeout_ms,
             config.max_output_bytes, Some(config.max_guest_memory_bytes), filesystem,
@@ -550,6 +651,9 @@ pub unsafe extern "C" fn qfli_miri_run(session: *mut QfliSession) -> i32 {
 
 unsafe fn run_session(session: *mut QfliSession) -> i32 {
     let Some(session) = (unsafe { session.as_ref() }) else { return -1 };
+    // The additive analysis constructor must not be usable as an execution
+    // constructor. Leave legacy cross-kind behavior unchanged.
+    if session.toolchain && session.analysis.is_some() { return -1; }
     // Claim the callback slot and the lifetime in one ordered step: `begin`
     // fails if `destroy` already latched, so a call never starts on a session
     // that is being freed.
@@ -558,10 +662,13 @@ unsafe fn run_session(session: *mut QfliSession) -> i32 {
     lock(&session.result).state = RUNNING;
     // Built before the compiler starts so the outcome below can still report a
     // boundary failure when the compiler aborts on it.
-    let boundary = CompilerBoundary::for_run(
-        session.io.filesystem.as_ref().map(|filesystem| filesystem.root()),
-        &session.source, &session.sysroot,
-    );
+    let boundary = session.compiler_boundary.clone().unwrap_or_else(|| {
+        CompilerBoundary::for_run(
+            session.project_root.as_deref().map(Path::new)
+                .or_else(|| session.io.filesystem.as_ref().map(|filesystem| filesystem.root())),
+            &session.source, &session.sysroot,
+        )
+    });
     let result = catch_unwind(AssertUnwindSafe(|| {
         let _guard = lock(&COMPILER_LOCK);
         // Start the clock only once the compiler is actually ours: time spent
@@ -579,6 +686,7 @@ unsafe fn run_session(session: *mut QfliSession) -> i32 {
         let mut callbacks = CompilerCallbacks {
             io: session.io.clone(), backend_path: session.backend_path.clone(),
             exit_code: 1, interpreted: false,
+            program_args: session.program_args.clone(),
             boundary: Arc::clone(&boundary),
         };
         let compiler_exit = rustc_driver::catch_fatal_errors(|| rustc_driver::run_compiler(&args, &mut callbacks));
@@ -640,6 +748,21 @@ unsafe fn session_output(session: *const QfliSession, channel: u32, buffer: *mut
         unsafe { ptr::copy_nonoverlapping(output.as_ptr(), buffer, capacity.min(output.len())) };
     }
     output.len()
+}
+
+/// Query only our toolchain-created sessions. Raw dangling/foreign pointers
+/// are never valid ABI inputs, just as with result/copy_output.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qfli_miri_toolchain_output_status(
+    session: *const QfliSession, flags: *mut u32,
+) -> i32 {
+    ffi_guard(-1, || {
+        let Some(session) = (unsafe { session.as_ref() }) else { return -1 };
+        if flags.is_null() || !session.toolchain { return -1; }
+        let flags_value = u32::from(session.io.output_truncated.load(Ordering::Acquire));
+        unsafe { flags.write(flags_value) };
+        0
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -812,11 +935,20 @@ impl rustc_driver::Callbacks for AnalysisCallbacks {
 pub unsafe extern "C" fn qfli_miri_create_analysis(
     config: *const QfliAnalysisConfig, backend_path: *const c_char,
 ) -> *mut QfliSession {
-    ffi_guard(ptr::null_mut(), || unsafe { create_analysis_session(config, backend_path) })
+    ffi_guard(ptr::null_mut(), || unsafe { create_analysis_session(config, backend_path, ptr::null()) })
+}
+
+/// Additive constructor: explicit compiler root, pinned before backend claim.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qfli_miri_create_analysis_with_project(
+    config: *const QfliAnalysisConfig, backend_path: *const c_char, project_root: *const c_char,
+) -> *mut QfliSession {
+    if project_root.is_null() { return ptr::null_mut(); }
+    ffi_guard(ptr::null_mut(), || unsafe { create_analysis_session(config, backend_path, project_root) })
 }
 
 unsafe fn create_analysis_session(
-    config: *const QfliAnalysisConfig, backend_path: *const c_char,
+    config: *const QfliAnalysisConfig, backend_path: *const c_char, project_root: *const c_char,
 ) -> *mut QfliSession {
     let Some(config) = (unsafe { config.as_ref() }) else { return ptr::null_mut() };
     if config.abi_version != ABI_VERSION || config.timeout_ms == 0
@@ -830,16 +962,30 @@ unsafe fn create_analysis_session(
     let Some(crate_name) = (unsafe { crate_name_string(config.crate_name) }) else {
         return ptr::null_mut();
     };
-    if !Path::new(&source).is_file() || !Path::new(&sysroot).is_dir() {
-        return ptr::null_mut();
-    }
+    let (project_root, compiler_boundary) = if project_root.is_null() {
+        // Exact legacy behavior: defer source-parent boundary creation until
+        // analyze, retain its existing path checks and stop-on-output policy.
+        if !Path::new(&source).is_file() || !Path::new(&sysroot).is_dir() {
+            return ptr::null_mut();
+        }
+        (None, None)
+    } else {
+        let Some(root) = (unsafe { path_string(project_root) }) else { return ptr::null_mut() };
+        let boundary = CompilerBoundary::for_toolchain(Path::new(&root), &source, &sysroot);
+        if boundary.failure().is_some() { return ptr::null_mut(); }
+        (Some(root), Some(boundary))
+    };
+    let toolchain = project_root.is_some();
     let Some((backend_path, identity)) = resolve_backend(backend_path, &sysroot) else {
         return ptr::null_mut();
     };
+    let io = new_session_io_with_policy(
+        Vec::new(), None, config.timeout_ms, config.max_output_bytes, None, None, toolchain,
+    );
     if !claim_backend(identity) { return ptr::null_mut(); }
     Box::into_raw(Box::new(QfliSession {
-        source, sysroot, backend_path,
-        io: new_session_io(Vec::new(), None, config.timeout_ms, config.max_output_bytes, None),
+        source, sysroot, project_root, program_args: Vec::new(),
+        compiler_boundary, toolchain, backend_path, io,
         result: Mutex::new(QfliResult { state: READY, exit_code: -1, basic_blocks: 0, peak_guest_memory_bytes: 0 }),
         started: AtomicBool::new(false),
         owners: AtomicU32::new(0),
@@ -856,6 +1002,7 @@ pub unsafe extern "C" fn qfli_miri_analyze(session: *mut QfliSession) -> i32 {
 
 unsafe fn analyze_session(session: *mut QfliSession) -> i32 {
     let Some(session) = (unsafe { session.as_ref() }) else { return -1 };
+    if session.toolchain && session.analysis.is_none() { return -1; }
     // Reject a reused or already-running session before touching any state, so a
     // duplicate call cannot overwrite the running analysis' status.
     if session.started.load(Ordering::Acquire) { return -1; }
@@ -881,7 +1028,9 @@ unsafe fn analyze_session(session: *mut QfliSession) -> i32 {
         return 0;
     };
     let crate_type = if options.crate_type == 1 { "lib" } else { "bin" };
-    let boundary = CompilerBoundary::for_analysis(&session.source, &session.sysroot);
+    let boundary = session.compiler_boundary.clone().unwrap_or_else(|| {
+        CompilerBoundary::for_analysis(&session.source, &session.sysroot)
+    });
     let analysed = catch_unwind(AssertUnwindSafe(|| {
         if session.io.check_stop() { return false; }
         let args = vec![
