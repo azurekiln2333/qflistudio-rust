@@ -704,6 +704,30 @@ def verify_native_record_chain(data, compiler, adapter, platform):
     return recorded
 
 
+def runtime_header_names(selection):
+    """Return headers required by the selected native source identity.
+
+    Baseline producer archives intentionally contain only the two historical
+    headers. The additive header is required only when the selected producer
+    native tree is the exact current consumer native tree and that source
+    actually carries it. This keeps old producer bytes valid while making a
+    current cross-native source fail closed on omission or drift.
+    """
+    names = ("qfli_miri.h", "qfli_debug.h")
+    compatibility = selection.get("inputCompatibility", {})
+    objects = compatibility.get("objects", {}) if isinstance(compatibility, dict) else {}
+    selected_native = objects.get("native") if isinstance(objects, dict) else None
+    if not selected_native:
+        return names
+    current_native = git_value(ROOT, "rev-parse", "HEAD:native")
+    if selected_native != current_native:
+        return names
+    source = ROOT / "native/miri_adapter/qfli_toolchain.h"
+    require(source.is_file() and not source.is_symlink(),
+            "Current native source lacks qfli_toolchain.h")
+    return (*names, "qfli_toolchain.h")
+
+
 def verify_runtime_payload(root, key, selection):
     platform, architecture = key.split("-", 1)
     host = next((host for host, target in HOSTS.items() if target == (platform, architecture)), None)
@@ -751,9 +775,17 @@ def verify_runtime_payload(root, key, selection):
             and guest.get("guestTarget") == GUEST_TARGET
             and (guest.get("schemaVersion") == 1
                  or guest.get("schemaVersion") == 2 and guest.get("encodedMir") is True), "Guest provenance differs")
-    for name in ("qfli_miri.h", "qfli_debug.h"):
-        actual = (root / "native/include" / name).read_text(encoding="utf-8").replace("\r\n", "\n")
-        expected = (ROOT / "native/miri_adapter" / name).read_text(encoding="utf-8").replace("\r\n", "\n")
+    header_names = runtime_header_names(selection)
+    for name in header_names:
+        header = root / "native/include" / name
+        require(header.is_file() and not header.is_symlink(), "Missing runtime ABI header: " + name)
+        source = ROOT / "native/miri_adapter" / name
+        if name == "qfli_toolchain.h":
+            actual = header.read_bytes()
+            expected = source.read_bytes()
+        else:
+            actual = header.read_text(encoding="utf-8").replace("\r\n", "\n")
+            expected = source.read_text(encoding="utf-8").replace("\r\n", "\n")
         require(actual == expected, "Runtime ABI header differs: " + name)
     abi = {"arm64": "arm64-v8a", "x64": "x86_64"}.get(architecture)
     library_root = (root / "ohos/entry/libs" / abi if platform == "ohos"
@@ -791,8 +823,8 @@ def verify_runtime_payload(root, key, selection):
         elif relative.parts[0] != "licenses":
             raise RuntimeError("Unexpected guest/license manifest path")
     require(covered_guest == set(guest_files), "Guest build record coverage is incomplete")
-    allowed = {"assets/miri/" + manifest_path.name,
-               "native/include/qfli_miri.h", "native/include/qfli_debug.h"}
+    allowed = {"assets/miri/" + manifest_path.name}
+    allowed.update("native/include/" + name for name in header_names)
     allowed.update("assets/miri/" + row["asset"] for row in files)
     allowed.update("build-info/" + name for name in
                    ("ci-build.json", "compiler-build.json", "adapter-build.json", "miri-sysroot.json"))

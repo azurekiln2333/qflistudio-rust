@@ -101,6 +101,9 @@ class NativeArtifactsTest(unittest.TestCase):
         with tarfile.open(archive) as bundle:
             names = bundle.getnames()
             self.assertIn("native/build/runtime/linux-x64/libqfli_miri.so", names)
+            self.assertIn("native/include/qfli_toolchain.h", names)
+            self.assertEqual(bundle.extractfile("native/include/qfli_toolchain.h").read(),
+                             (Path(__file__).resolve().parent.parent / "native/miri_adapter/qfli_toolchain.h").read_bytes())
             self.assertIn("assets/miri/selected.bin", names)
             self.assertNotIn("assets/miri/unreferenced.bin", names)
             self.assertEqual(bundle.extractfile("build-info/compiler-build.json").read(), record.read_bytes())
@@ -108,6 +111,42 @@ class NativeArtifactsTest(unittest.TestCase):
             self.assertEqual(info["sourceCommit"], "commit123")
             self.assertFalse(info["runtimeExecuted"])
             self.assertFalse(info["deviceExecuted"])
+
+    def test_toolchain_header_staging_is_source_conditional_and_rejects_links(self):
+        for header_kind in ("absent", "regular", "symlink", "directory"):
+            with self.subTest(header_kind=header_kind), tempfile.TemporaryDirectory() as temporary:
+                self.root = Path(temporary)
+                package, _, _, record = self.fixture()
+                source = self.root / "native/miri_adapter"
+                source.mkdir(parents=True)
+                (source / "qfli_miri.h").write_bytes(b"legacy ABI header")
+                (source / "qfli_debug.h").write_bytes(b"legacy debug header")
+                header = source / "qfli_toolchain.h"
+                if header_kind == "regular":
+                    header.write_bytes(b"additive toolchain ABI header")
+                elif header_kind == "symlink":
+                    target = source / "target.h"
+                    target.write_bytes(b"not an accepted header source")
+                    header.symlink_to(target)
+                elif header_kind == "directory":
+                    header.mkdir()
+
+                with mock.patch("ci_native_runtime.ROOT", self.root):
+                    if header_kind in ("symlink", "directory"):
+                        with self.assertRaisesRegex(ValueError, "regular source file"):
+                            collect_package(package, "x86_64-unknown-linux-gnu",
+                                            {"compiler-build.json": record}, self.root / "output", "commit123")
+                        continue
+                    archive = collect_package(package, "x86_64-unknown-linux-gnu",
+                                              {"compiler-build.json": record}, self.root / "output", "commit123")
+                with tarfile.open(archive) as bundle:
+                    names = bundle.getnames()
+                    toolchain_path = "native/include/qfli_toolchain.h"
+                    self.assertEqual(toolchain_path in names, header_kind == "regular")
+                    if header_kind == "regular":
+                        self.assertEqual(bundle.extractfile(toolchain_path).read(), header.read_bytes())
+                    self.assertIn("native/include/qfli_miri.h", names)
+                    self.assertIn("native/include/qfli_debug.h", names)
 
     def test_changed_asset_cannot_create_success_archive(self):
         package, asset, _, record = self.fixture()
