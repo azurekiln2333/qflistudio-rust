@@ -66,9 +66,11 @@ its own `finalize`. Never use the installer finalizer as a quality-workflow API.
   `RUNNER_TEMP`. Do not invoke helpers locally to exercise this guard.
 - Bind reports to `GITHUB_REPOSITORY`, `GITHUB_SHA`, `GITHUB_RUN_ID` and
   `GITHUB_RUN_ATTEMPT`. Checkout HEAD must equal the workflow SHA.
-- The 2026-11-28 03:30 `core-ref-wave-2.md` ruling replaces the first wave's pin.
-  Pin workflow `CORE_REF` to `8e031313ffc8d531c5a6b4d131f721f35da04c86`.
-  Update only when the brain sends another wave; do not follow arbitrary `main`
+- The user authorized the Rust Core wave on 2026-12-04. Pin workflow `CORE_REF`
+  to accepted merge `97cad7ed134f6f9f3f1dae00a1a4a51586b4a524`, as recorded in
+  `12-03-cross-app-toolchains/research/core-ref-wave-20261204.md`.
+  The previous 2026-11-28 wave used `8e031313ffc8d531c5a6b4d131f721f35da04c86`.
+  Update only through an authorized wave; do not follow arbitrary `main`
   changes. Before `init`,
   derive `APPROVED_CORE_SHA` and default `CORE_SHA` from that pin. An installer
   dispatch `core_sha` must match exactly: 40 lowercase hexadecimal characters.

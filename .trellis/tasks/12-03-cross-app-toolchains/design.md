@@ -66,11 +66,12 @@ adoption does not establish A46 execution or any additional capability.
 
 ## Receipt dependencies
 
-Core S3 merged green SHA, exact generator/receiver API and authorized CORE_REF
-wave have been requested from w6A:p1. Next gate/uploader/verifier implementation
-pins have been requested from w6D:p1. The starting Core pin stays
-`8e031313ffc8d531c5a6b4d131f721f35da04c86` until the coordinated update.
-These are implementation prerequisites, not reasons to stop independent work.
+Core S3 accepted merge is `97cad7ed134f6f9f3f1dae00a1a4a51586b4a524`.
+The user authorized its Rust consumer pin wave on 2026-12-04; see
+`research/core-ref-wave-20261204.md`. The two application workflows adopt that
+exact SHA. Rust compatibility still requires their own hosted results.
+Next gate/uploader/verifier implementation pins requested from w6D:p1 remain
+outstanding. Continue independent implementation while tracking those receipts.
 
 No edits in sibling repositories, no production signing and no claims that a
 contract receipt establishes execution. Code/spec/negative tests must stay in
