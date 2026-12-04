@@ -110,6 +110,36 @@ and `{}`. A future expansion of admitted strings must also handle Android
 resource quoting/escaping. XML fixture assertions do not replace a compiled
 APK and PackageManager string-type check.
 
+### Installed Android metadata diagnostic
+
+For the installed check, build the separate `android/toolchain-probe` project
+from the same committed checkout, run and attempt as the diagnostic candidate.
+Test-sign copies of the extension and probe with the explicit ephemeral
+certificate. Retain the original unsigned APK digest separately.
+
+Invoke the self-targeted component
+`com.azurekiln.qfli.rust.toolchain.probe/.MetadataProbeInstrumentation`
+with `-e qfliExpectationB64 VALUE`. Encode the frozen expectation as unpadded
+Base64URL over strict UTF-8 JSON, up to 65,536 decoded bytes. Bind the seven
+expected strings to the module's generated projection before installation.
+The full input fields and result bindings are in the task's
+[`android-metadata-probe.md`](../../tasks/12-03-cross-app-toolchains/research/android-metadata-probe.md).
+
+| Input or observation | Required result |
+| --- | --- |
+| A semicolon separator, unknown escape, raw string control, unpaired surrogate, or duplicate decoded key | Reject before constructing the framework decoder. Return `expectation_json_syntax` with `packageManagerQueried=false`. |
+| Installed metadata such as `1`, `true`, `[]` or `{}` | Read each value using `Bundle.get`. Require a Java `String` and exact text equality. A coerced value or resource ID fails. |
+| Package, signer, installed file or source identity differs from the expectation | Fail the diagnostic. Preserve the bounded result and the original expectation digest. |
+| Both PackageManager reads and all checks succeed | Require instrumentation code `-1`, a single bound `qfliMetadataProbeResult` with status `passed`, seven matching strings and `packageRechecked=true`. |
+
+Run the production grammar vectors with JDK 17 on a GitHub-hosted runner.
+On both API 29 and API 35, start from a complete valid installed baseline and
+mutate one field or separator at a time. Require the specified failure stage.
+An adb exit code of zero also occurs when instrumentation returns failure.
+The controller must parse the instrumentation result and enforce its watchdog.
+Extension runtime, Next UID and availability each require separate execution
+evidence.
+
 ## Native ownership and acceptance
 
 The standalone driver dynamically consumes the same selected Miri session ABI
