@@ -795,3 +795,179 @@ or CI controls were executed. P2 header-chain and P4 ABI sources were not edited
 The subsequent PIE/main/runtime slice is separately in progress and does not
 change this parser freeze into execution evidence.
 
+## 11. Committed-source staging fence — 2026-12-04
+
+**READY for coordinator capture and hosted validation; all new executable
+checks are UNRUN.** This section supersedes the earlier bootstrap's current-work
+instructions, not its dated results. The coordinator authorized P5 to change
+only `scripts/toolchain_driver_build.py`,
+`scripts/test_toolchain_driver_build.py` and this report section. P2 separately
+owns `.github/workflows/toolchain-driver-checks.yml` and
+`research/hosted-driver-checks.md`. No source/lock, module, runtime, profile,
+release schema or workflow file was edited by P5 in this slice.
+
+Recovery began at clean source `9d7a80d1d7174a3635525dfef2fcde69419daac3`.
+Observed model/environment: `PI_PROVIDER=newapi`, `PI_MODEL=gpt-6.1-sol`,
+`PI_REASONING_LEVEL=max`. The session preserved concurrent P2 work. No Git write,
+CI control, local compiler/test/lint/syntax execution, install or artifact
+transfer occurred.
+
+### Existing lock delivery is complete
+
+The standalone Cargo lock is already committed at
+`1a7d6e8dc84821308234b79af36a489554fc2daa`, blob
+`5e4ae9401105fb3d2f1756c70db34b3594202d29`. Its 2,862 bytes have SHA-256
+`4a44fc41c89f4d3eeaf23e8d64571724e628f88a9ddec21c9bf532b4ff09c711`.
+The original source capture is recorded in `hosted-driver-checks.md`, section
+`2026-12-04 hosted lock source capture`: run `47213875797`, attempt 1, job
+`144638104543`, actual merge checkout
+`601a69163598bc702578dcd733baeae07cc7453e`. The CLI printed full bounded lock
+source between review markers; `Runner.run` retained that text. This is not a
+missing digest-only artifact or a reason to synthesize or recommit a new lock.
+The old successful bootstrap is not a committed-lock build result for this
+new source revision.
+
+### Captured identity and shared callable API
+
+P5/P2 agreed the exact callable boundary through Herdr before dependent edits:
+
+```python
+expected = capture_driver_source(ROOT)
+work.mkdir(mode=0o700)  # fresh path strictly below RUNNER_TEMP
+source = stage_source(ROOT, work, expected=expected)  # returns Path
+verify_staged_source(ROOT, source, expected)           # returns None
+```
+
+`DriverSourceIdentity` is a frozen in-memory value, not a new receipt. It exposes
+`root`, `commit`, `tree`, `objects` and `files`. `objects` is an immutable tuple
+of `(RUNTIME_INPUTS path, Git object ID)` pairs. `files` is a sorted immutable
+tuple of frozen `DriverSourceFile` rows, each containing crate-relative `path`,
+Git `mode`, `blob`, raw-byte `size`, `sha256` and immutable `raw_bytes`. Do not
+serialize the entire identity or its raw source into a build receipt. The
+workflow can report `expected.commit`, `expected.tree`, `dict(expected.objects)`
+and the lock row selected by `row.path == "Cargo.lock"`.
+
+`capture_driver_source` binds `HEAD == GITHUB_SHA`, the complete committed driver
+Git tree and every exact `RUNTIME_INPUTS` object before Cargo commands. It
+rejects dirty runtime input trees, then enumerates the captured tree through
+NUL-delimited `git ls-tree` and uses the existing `git_blob` raw-byte equality
+check for every crate file. It requires the committed manifest, standalone lock,
+library and executable entry. It also applies the existing exact adapter-lock
+package/checksum validation. Ordinary fork PR producers can use this raw source
+fence; it does not call either consumer `runtime_source_context` or release
+`source_context`. P2 retains `android_toolchain_gate.capture_source` separately
+for producer event/ref/run/attempt evidence and unchanged-source comparison.
+
+`stage_source(root, work)` remains a two-positional callable returning `Path`;
+without an explicit expected identity it captures one before copying. The
+explicit `expected=` form permits capture before toolchain preparation. Existing
+work must be disjoint from the checkout and below `RUNNER_TEMP`, without links.
+`work/source` must be absent. The work root may contain NDK assertions or Cargo
+cache/target data outside that source child, because the existing dual-ABI
+builder already creates header probe files first.
+
+### Closed inventory and stable verification
+
+The source checker validates the complete on-disk directory and regular-file
+inventory against the captured committed rows. It rejects extra or missing
+files, extra empty directories, symlinks/junctions, hardlinked files, nonregular
+entries, unreadable inventory, raw-byte changes and POSIX executable-mode drift.
+An ignored `.cargo/config.toml` or ignored scratch file is still an extra input;
+Git ignore/status alone cannot admit it. The capture never trims line endings
+or reserializes Cargo source. Copy verification uses the same expected identity
+before copying and before returning the staged source.
+
+Every later `verify_staged_source` validates both the original checkout and
+scratch tree against that one identity. It does not recapture expected bytes
+from mutable checkout/scratch. Equal substitutions in both locations still
+fail against the original raw bytes. This detects observed cooperating input
+changes at command boundaries; it does not claim hostile same-UID isolation or
+an atomic filesystem snapshot throughout an arbitrary command.
+
+The real `build_drivers` path still applies the original `source_context` and
+`driver_source_record` release guards first. It captures once before toolchain/
+NDK commands, passes that identity to staging, verifies before and in `finally`
+after `cargo fetch --locked` and each ABI's
+`cargo build --release --locked --offline`, and verifies again before receipt
+construction. The existing partial-output cleanup remains in force. A failed
+command or changed source cannot become a successful receipt.
+
+`prepare_lock` remains separate candidate-generation tooling with its unchanged
+CLI, return value and adapter-seed/full-metadata/strict-verify/locked-fetch/
+locked-offline-metadata behavior. Its old permissive source copy is now private
+`_stage_candidate_source`, used only by that explicit candidate API. The normal
+committed workflow and real build do not use it. There is no uncommitted-lock
+acceptance flag, scratch receipt, new receipt key or source-policy relaxation.
+`verify_driver_build`, `driver_source_record`, `source_context`, the receipt
+schema and module projection contracts are unchanged.
+
+### Authored hosted-only regression coverage
+
+All new Git and Cargo subprocesses are mocked. Scratch filesystem fixtures run
+only under the existing GitHub-hosted test guard. They supply no accepted native
+receipt or execution proof. Tests exercise:
+
+- exact committed lock/source staging and immutable identity rows;
+- ignored `.cargo` configuration, extra/missing files and empty directories;
+- raw source/lock changes, CRLF conversion and equal checkout/scratch substitution;
+- changed HEAD/environment/runtime objects, dirty input and malformed Git inventory;
+- duplicate/escaping/link/submodule entries, file/directory replacement,
+  symlink/hardlink checks, POSIX modes and inventory errors;
+- source-copy substitution, stale destination preservation, wrong roots and
+  hosted-only entry guards;
+- the same identity before/finally-after fetch and both ABI builds, including
+  command failure with unchanged source and successful/failed Cargo mutation;
+- refusal to reach receipt construction or retain staged drivers after a
+  mutation, while retaining the original release policy calls.
+
+Candidate-lock mock tests still exercise the unchanged explicit candidate
+procedure through its private copy seam. The earlier relative-toolchain test
+continues to assert checked absolute Cargo/rustc paths and now asserts both
+staged-source fence calls even when Cargo fails.
+
+### Independent source and caller review
+
+P4 independently returned **source-review READY** on the exact helper/test
+hashes below. It checked closed inventory, immutable expected input reuse,
+copy verification, before/finally command fences, original release policy and
+candidate separation. This review is not a hosted regression result.
+
+P5 read P2's workflow callable integration without editing it. The workflow
+captures one expected identity before `Runner.toolchain`, stages the already
+committed lock, reports its Git blob/size/hash, and calls the same verifier
+before/finally after fetch, library-test discovery and full `--lib` tests. It
+retains nonempty `request::tests::` discovery and runs all private library
+modules with `--include-ignored`. It does not call `prepare-lock` or release
+`source_context` on the ordinary producer path. No API/caller mismatch was found.
+
+P2 separately froze these caller-owned byte identities:
+
+- `.github/workflows/toolchain-driver-checks.yml`:
+  `90407a3fd095be301016c738cf27b09dcf9fffa31d00a319f9a917b0d3ce2d74`.
+- `research/hosted-driver-checks.md`:
+  `7e9f6c546b25ae8655a56e486f4c03fbdd8b5a28a30fe1c9b5943ca1da374aa2`.
+
+### P5 freeze and hosted validation handoff
+
+| Assigned source | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `scripts/toolchain_driver_build.py` | 41981 | `c2ee3fb2c510c3ea431b0d8e73acd9269ee12bc6d75832298b2253c773f4f996` |
+| `scripts/test_toolchain_driver_build.py` | 51066 | `73038ef1441756b55c7d020ec0d79e1a9d2aedd71f7377b0ab4dcf3a9d8ec0e3` |
+
+This report's final hash is delivered separately, not embedded in itself.
+Coordinator owns source capture, commit, PR, publication and hosted execution.
+The exact-source hosted helper command is:
+
+```sh
+python -m unittest discover -s scripts -p test_toolchain_driver_build.py -v
+```
+
+Run the existing `toolchain-driver-checks.yml` committed-lock workflow after
+coordinator publication to obtain real `--lib --locked --offline` fetch/
+discovery/test evidence. Actual dual-ABI PIE builds still require the selected
+exact producer, generated manifest/capability inputs, pinned compiler/NDK and
+existing build invocation. Record source SHA, run ID/attempt, per-job conclusions,
+committed lock/tree identities and both ELF hashes. **UNRUN** applies to the new
+mocked regressions, committed-lock test stage and real PIE build in this session.
+Runtime/device and release acceptance remain separate; profiles are unchanged.
+

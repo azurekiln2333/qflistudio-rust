@@ -8,11 +8,12 @@ contains no runtime or receipt fallback for an undelivered ABI or executable.
 """
 
 import argparse
+from dataclasses import dataclass, field
 import hashlib
 import json
 import mmap
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import shutil
 import stat
@@ -432,7 +433,152 @@ def command_environment(work, toolchain):
     return env
 
 
-def stage_source(root, work):
+@dataclass(frozen=True)
+class DriverSourceFile:
+    path: str
+    mode: str
+    blob: str
+    size: int
+    sha256: str
+    raw_bytes: bytes = field(repr=False)
+
+
+@dataclass(frozen=True)
+class DriverSourceIdentity:
+    """In-memory committed input fence, not a receipt or a scratch baseline."""
+    root: Path
+    commit: str
+    tree: str
+    objects: tuple
+    files: tuple
+
+
+def _verify_source_tree(source, expected):
+    source = no_links(Path(source).absolute())
+    require(source.is_dir(), "Driver source tree is missing")
+    files, directories = set(), set()
+
+    def unreadable(error):
+        raise RuntimeError("Cannot inventory complete driver source tree") from error
+
+    for folder, children, leaves in os.walk(source, followlinks=False, onerror=unreadable):
+        for name in children:
+            path = no_links(Path(folder) / name)
+            require(path.is_dir(), "Driver source directory changed type")
+            directories.add(path.relative_to(source).as_posix())
+        for name in leaves:
+            path = no_links(Path(folder) / name)
+            info = regular(path, 16 * 1024**2)
+            require(info.st_nlink == 1, "Linked driver source file is forbidden")
+            files.add(path.relative_to(source).as_posix())
+    expected_files = {row.path for row in expected.files}
+    expected_directories = {parent.as_posix() for row in expected.files
+                            for parent in PurePosixPath(row.path).parents if parent != PurePosixPath(".")}
+    require(files == expected_files and directories == expected_directories,
+            "Driver source inventory differs from committed inputs")
+    for row in expected.files:
+        path = source / row.path
+        require(read_bytes(path, 16 * 1024**2) == row.raw_bytes,
+                "Driver source bytes differ from committed inputs: " + row.path)
+        if os.name != "nt":
+            require(bool(path.stat().st_mode & 0o111) == (row.mode == "100755"),
+                    "Driver source executable mode differs from committed inputs: " + row.path)
+
+
+def _verify_driver_checkout(root, expected):
+    require(isinstance(expected, DriverSourceIdentity), "Captured driver source identity is required")
+    root = no_links(Path(root).absolute()).resolve()
+    require(root == expected.root and git_value(root, "rev-parse", "HEAD") == expected.commit
+            and os.environ.get("GITHUB_SHA") == expected.commit,
+            "Driver checkout differs from captured workflow source")
+    require(git_value(root, "rev-parse", "HEAD:" + DRIVER_SOURCE) == expected.tree
+            and tuple((path, git_value(root, "rev-parse", "HEAD:" + path)) for path in RUNTIME_INPUTS)
+                == expected.objects, "Driver input Git objects differ from captured source")
+    require(not git_value(root, "status", "--porcelain=v1", "--untracked-files=all", "--", *RUNTIME_INPUTS),
+            "Driver source, headers or builder differ from committed inputs")
+    _verify_source_tree(root / DRIVER_SOURCE, expected)
+
+
+def capture_driver_source(root):
+    """Capture exact committed crate bytes for producer tests or the real build.
+
+    This raw checkout fence admits ordinary fork PR producers. Release callers
+    must still apply their existing source_context/driver_source_record policy.
+    Capture once before commands; never replace it with a later scratch scan.
+    """
+    require_hosted_runner()
+    root = no_links(Path(root).absolute()).resolve()
+    commit = git_value(root, "rev-parse", "HEAD")
+    require(re.fullmatch(r"[0-9a-f]{40}", commit) and commit == os.environ.get("GITHUB_SHA"),
+            "Driver checkout differs from the workflow source")
+    objects = tuple((path, git_value(root, "rev-parse", "HEAD:" + path)) for path in RUNTIME_INPUTS)
+    tree = git_value(root, "rev-parse", "HEAD:" + DRIVER_SOURCE)
+    require(re.fullmatch(r"[0-9a-f]{40}", tree)
+            and all(re.fullmatch(r"[0-9a-f]{40}", value) for _, value in objects),
+            "Driver source Git object is malformed")
+    listing = subprocess.check_output(["git", "ls-tree", "-r", "-z", "--full-tree", tree], cwd=root)
+    require(listing and listing.endswith(b"\0"), "Committed driver source inventory is empty or malformed")
+    files = []
+    seen = set()
+    for entry in listing[:-1].split(b"\0"):
+        metadata, separator, name = entry.partition(b"\t")
+        fields = metadata.split()
+        require(separator and len(fields) == 3, "Committed driver source entry is malformed")
+        mode, kind, blob = (value.decode("ascii") for value in fields)
+        name = name.decode("utf-8")
+        path = PurePosixPath(name)
+        require(mode in ("100644", "100755") and kind == "blob"
+                and re.fullmatch(r"[0-9a-f]{40}", blob), "Committed driver source contains a link or non-file")
+        require(name and not path.is_absolute() and name == path.as_posix()
+                and not any(part in (".", "..") for part in path.parts)
+                and "\\" not in name and ":" not in name
+                and not any(ord(character) < 32 or ord(character) == 127 for character in name)
+                and name not in seen, "Committed driver source path is unsafe or duplicated")
+        seen.add(name)
+        record = git_blob(root, DRIVER_SOURCE + "/" + name)
+        payload = read_bytes(root / DRIVER_SOURCE / name, 16 * 1024**2)
+        require(record["blob"] == blob and hashlib.sha256(payload).hexdigest() == record["sha256"],
+                "Driver source changed during committed capture: " + name)
+        files.append(DriverSourceFile(name, mode, blob, len(payload), record["sha256"], payload))
+    require({"Cargo.toml", "Cargo.lock", "src/lib.rs", "src/main.rs"}.issubset(seen),
+            "Committed driver crate, lock or executable source is missing")
+    expected = DriverSourceIdentity(root, commit, tree, objects, tuple(sorted(files, key=lambda row: row.path)))
+    _verify_driver_checkout(root, expected)
+    verify_lock(root / DRIVER_SOURCE / "Cargo.lock", root / "native/miri_adapter/Cargo.lock")
+    return expected
+
+
+def verify_staged_source(root, source, expected):
+    """Verify checkout and the closed scratch tree against one captured identity."""
+    require_hosted_runner()
+    source = scratch(source)
+    ensure_disjoint_build_root(source, root)
+    _verify_driver_checkout(root, expected)
+    _verify_source_tree(source, expected)
+
+
+def stage_source(root, work, *, expected=None):
+    """Copy only an exact committed crate into a fresh work/source directory.
+
+    The existing work directory may contain external cache/target/NDK outputs.
+    The source child must be absent and its complete inventory stays closed.
+    """
+    require_hosted_runner()
+    work = scratch(work)
+    ensure_disjoint_build_root(work, root)
+    require(work.is_dir(), "Driver staging work directory is missing")
+    destination = no_links(work / "source")
+    require(not destination.exists(), "Driver staged source must be fresh")
+    if expected is None:
+        expected = capture_driver_source(root)
+    _verify_driver_checkout(root, expected)
+    shutil.copytree(Path(root) / DRIVER_SOURCE, destination)
+    verify_staged_source(root, destination, expected)
+    return destination
+
+
+def _stage_candidate_source(root, work):
+    """Legacy candidate-lock copy; never an accepted committed-source fence."""
     source = Path(root) / DRIVER_SOURCE
     require(source.is_dir() and not linked(source), "Driver crate source is missing")
     for folder, directories, files in os.walk(source, followlinks=False):
@@ -457,7 +603,7 @@ def prepare_lock(toolchain, work_root, *, root=ROOT):
     require(not work.exists(), "Driver lock work root must be fresh")
     _, cargo = pinned_toolchain(toolchain)
     work.mkdir(parents=True)
-    source = stage_source(root, work)
+    source = _stage_candidate_source(root, work)
     baseline = Path(root) / "native/miri_adapter/Cargo.lock"
     environment = command_environment(work, toolchain)
     # Seed Cargo with the reviewed graph, but resolve ONLY this standalone
@@ -526,6 +672,7 @@ def build_drivers(stage, toolchain, ndk, work_root, *, root=ROOT):
     require(not work.exists() and not (stage / RECEIPT).exists(), "Refusing to reuse native driver build outputs")
     source_context(root)
     driver_source_record(root)  # Refuse absent main/committed lock/approved header before work.
+    expected_source = capture_driver_source(root)
     rustc, cargo = pinned_toolchain(toolchain)
     tools = verify_ndk(ndk)
     selection = json_input(stage / "native-runtime-source.json")
@@ -535,12 +682,16 @@ def build_drivers(stage, toolchain, ndk, work_root, *, root=ROOT):
     require(all(not (stage / "jniLibs" / abi / DRIVER).exists() for abi in ABIS), "Refusing to overwrite installed driver inputs")
     work.mkdir(parents=True)
     verify_ndk_flags(tools, work)
-    source = stage_source(root, work)
+    source = stage_source(root, work, expected=expected_source)
     # Cargo runs from scratch/source: never let a relative PATH entry or an
     # inherited rustc select a different compiler from the one just checked.
     environment = dict(command_environment(work, toolchain), RUSTC=str(rustc))
-    subprocess.run([str(cargo), "fetch", "--locked", "--manifest-path", str(source / "Cargo.toml")],
-                   cwd=source, env=environment, check=True, timeout=300)
+    verify_staged_source(root, source, expected_source)
+    try:
+        subprocess.run([str(cargo), "fetch", "--locked", "--manifest-path", str(source / "Cargo.toml")],
+                       cwd=source, env=environment, check=True, timeout=300)
+    finally:
+        verify_staged_source(root, source, expected_source)
     created = []
     try:
         for abi, (target, _, _) in ABIS.items():
@@ -561,9 +712,13 @@ def build_drivers(stage, toolchain, ndk, work_root, *, root=ROOT):
             env = dict(environment, QFLI_TOOLCHAIN_CONFIG_RS=str(config_path),
                        CARGO_ENCODED_RUSTFLAGS="\x1f".join(("-Clinker=" + str(linker), "-Crelocation-model=pic",
                            "-Clink-arg=-pie", "-Clink-arg=-Wl,-z,max-page-size=16384", "-Clink-arg=-Wl,-rpath,$ORIGIN")))
-            subprocess.run([str(cargo), "build", "--release", "--locked", "--offline", "--target", target,
-                            "--bin", "qfli_toolchain_driver", "--manifest-path", str(source / "Cargo.toml")],
-                           cwd=source, env=env, check=True, timeout=1200)
+            verify_staged_source(root, source, expected_source)
+            try:
+                subprocess.run([str(cargo), "build", "--release", "--locked", "--offline", "--target", target,
+                                "--bin", "qfli_toolchain_driver", "--manifest-path", str(source / "Cargo.toml")],
+                               cwd=source, env=env, check=True, timeout=1200)
+            finally:
+                verify_staged_source(root, source, expected_source)
             output = work / "target" / target / "release/qfli_toolchain_driver"
             inspect_driver_elf(output, abi)
             destination = stage / "jniLibs" / abi / DRIVER
@@ -572,6 +727,7 @@ def build_drivers(stage, toolchain, ndk, work_root, *, root=ROOT):
                 created.append(destination)
                 shutil.copyfileobj(incoming, outgoing, 1024 * 1024)
             require(file_identity(output) == file_identity(destination), "Driver bytes changed during staging")
+        verify_staged_source(root, source, expected_source)
         record = expected_receipt(stage, selection, root=root)
         write_json(stage / RECEIPT, record)
         verify_driver_build(stage, selection, root=root)

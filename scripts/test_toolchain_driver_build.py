@@ -1,7 +1,7 @@
 """Hosted-only source and receipt-boundary regressions for the Rust driver.
 
 These tests intentionally do not build, restore, download, execute an Android
-binary, or manufacture a driver receipt. The native driver, committed lockfile,
+binary, or manufacture an accepted driver receipt. The committed lockfile,
 ABI header and selected runtime inputs are separate hosted prerequisites.
 """
 
@@ -188,7 +188,7 @@ class HostedLockPreparationTests(unittest.TestCase):
                 self.assertEqual(reference, baseline)
                 self.assertEqual(lock.read_bytes(), original)
             with mock.patch.object(driver, "pinned_toolchain", return_value=(toolchain / "bin/rustc", cargo)) as pin, \
-                    mock.patch.object(driver, "stage_source", side_effect=self.scratch_source) as stage, \
+                    mock.patch.object(driver, "_stage_candidate_source", side_effect=self.scratch_source) as stage, \
                     mock.patch.object(driver, "verify_lock", side_effect=record_verification) as verify, \
                     mock.patch.object(driver.subprocess, "run", side_effect=record_command) as run:
                 lock = driver.prepare_lock(toolchain, work, root=root)
@@ -217,7 +217,7 @@ class HostedLockPreparationTests(unittest.TestCase):
             original = (root / "native/miri_adapter/Cargo.lock").read_bytes()
             failure = subprocess.CalledProcessError(1, ["cargo", "metadata"])
             with mock.patch.object(driver, "pinned_toolchain", return_value=(toolchain / "bin/rustc", toolchain / "bin/cargo")), \
-                    mock.patch.object(driver, "stage_source", side_effect=self.scratch_source), \
+                    mock.patch.object(driver, "_stage_candidate_source", side_effect=self.scratch_source), \
                     mock.patch.object(driver, "verify_lock") as verify, \
                     mock.patch.object(driver.subprocess, "run", side_effect=failure) as run:
                 with self.assertRaises(subprocess.CalledProcessError):
@@ -232,7 +232,7 @@ class HostedLockPreparationTests(unittest.TestCase):
         with self.temp_root() as temporary:
             root, toolchain, work = self.inputs(temporary)
             with mock.patch.object(driver, "pinned_toolchain", return_value=(toolchain / "bin/rustc", toolchain / "bin/cargo")), \
-                    mock.patch.object(driver, "stage_source", side_effect=self.scratch_source), \
+                    mock.patch.object(driver, "_stage_candidate_source", side_effect=self.scratch_source), \
                     mock.patch.object(driver, "verify_lock", side_effect=RuntimeError("unreviewed lock")), \
                     mock.patch.object(driver.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run:
                 with self.assertRaisesRegex(RuntimeError, "unreviewed lock"):
@@ -255,7 +255,7 @@ class HostedLockPreparationTests(unittest.TestCase):
 
     def test_unhosted_lock_preparation_stops_before_subprocess_or_source_copy(self):
         with mock.patch.object(driver, "require_hosted_runner", side_effect=RuntimeError("hosted-only")), \
-                mock.patch.object(driver, "stage_source") as stage, \
+                mock.patch.object(driver, "_stage_candidate_source") as stage, \
                 mock.patch.object(driver.subprocess, "run") as run:
             with self.assertRaisesRegex(RuntimeError, "hosted-only"):
                 driver.prepare_lock(Path("unused-toolchain"), Path("unused-work"))
@@ -286,9 +286,12 @@ class BuildToolchainSelectionTests(unittest.TestCase):
             self.assertFalse(relative.is_absolute())
             rustc, cargo = toolchain / "bin/rustc", toolchain / "bin/cargo"
             stop = RuntimeError("stop before mocked cargo execution")
+            expected = object()
             with mock.patch.object(driver.sys, "platform", "linux"), \
                     mock.patch.object(driver, "source_context", return_value=({}, {})), \
                     mock.patch.object(driver, "driver_source_record"), \
+                    mock.patch.object(driver, "capture_driver_source", return_value=expected), \
+                    mock.patch.object(driver, "verify_staged_source") as verify_stage, \
                     mock.patch.object(driver, "pinned_toolchain", return_value=(rustc, cargo)) as pin, \
                     mock.patch.object(driver, "verify_ndk", return_value=ndk), \
                     mock.patch.object(driver, "json_input", return_value={}), \
@@ -308,7 +311,429 @@ class BuildToolchainSelectionTests(unittest.TestCase):
             self.assertEqual(run.call_args.kwargs["cwd"], work / "source")
             self.assertEqual(run.call_args.kwargs["env"]["RUSTC"], str(rustc))
             self.assertEqual(run.call_args.kwargs["env"]["PATH"].split(os.pathsep)[0], str(toolchain / "bin"))
+            self.assertEqual(verify_stage.call_args_list, [
+                mock.call(root, work / "source", expected), mock.call(root, work / "source", expected)])
             self.assertFalse((stage / driver.RECEIPT).exists())
+
+
+class CommittedStageFixture:
+    """Real scratch files with mocked Git reads; never invokes Git or Cargo."""
+    def __init__(self, base):
+        self.root = base / "checkout"
+        self.work = base / "work"
+        self.source = self.root / driver.DRIVER_SOURCE
+        self.source.mkdir(parents=True)
+        self.work.mkdir()
+        self.commit = "a" * 40
+        self.tree = "b" * 40
+        self.objects = tuple(zip(driver.RUNTIME_INPUTS, ("c" * 40, "d" * 40, "e" * 40)))
+        self.files = {
+            "Cargo.toml": (driver.ROOT / driver.DRIVER_SOURCE / "Cargo.toml").read_bytes(),
+            "Cargo.lock": (driver.ROOT / driver.DRIVER_SOURCE / "Cargo.lock").read_bytes(),
+            "src/lib.rs": b"pub mod request;\n",
+            "src/main.rs": b"fn main() {}\n",
+            "src/request.rs": b"// exact committed UTF-8: \xe9\x9b\xaa\n",
+        }
+        self.blobs = {name: f"{index + 1:040x}" for index, name in enumerate(self.files)}
+        self.dirty = ""
+        self.listing = b"".join(b"100644 blob " + self.blobs[name].encode("ascii") + b"\t"
+                                + name.encode("utf-8") + b"\0" for name in self.files)
+        for name, payload in self.files.items():
+            path = self.source / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(payload)
+        adapter = self.root / "native/miri_adapter"
+        adapter.mkdir()
+        (adapter / "Cargo.lock").write_bytes((driver.ROOT / "native/miri_adapter/Cargo.lock").read_bytes())
+
+    def git_value(self, root, *arguments):
+        if arguments == ("rev-parse", "HEAD"):
+            return self.commit
+        if arguments == ("rev-parse", "HEAD:" + driver.DRIVER_SOURCE):
+            return self.tree
+        for path, value in self.objects:
+            if arguments == ("rev-parse", "HEAD:" + path):
+                return value
+        for name, blob in self.blobs.items():
+            if arguments == ("rev-parse", "HEAD:" + driver.DRIVER_SOURCE + "/" + name):
+                return blob
+        if arguments == ("status", "--porcelain=v1", "--untracked-files=all", "--", *driver.RUNTIME_INPUTS):
+            return self.dirty
+        raise AssertionError("Unexpected Git fixture query: " + repr(arguments))
+
+    def check_output(self, arguments, *, cwd):
+        if arguments[:3] == ["git", "ls-tree", "-r"]:
+            if arguments != ["git", "ls-tree", "-r", "-z", "--full-tree", self.tree]:
+                raise AssertionError("Git inventory must use the captured tree")
+            return self.listing
+        for name, payload in self.files.items():
+            if arguments == ["git", "show", "HEAD:" + driver.DRIVER_SOURCE + "/" + name]:
+                return payload
+        raise AssertionError("Unexpected source-read fixture command: " + repr(arguments))
+
+    def patches(self):
+        from contextlib import ExitStack
+        stack = ExitStack()
+        stack.enter_context(mock.patch.dict(os.environ, {"GITHUB_SHA": self.commit,
+                            "GITHUB_EVENT_NAME": "pull_request", "GITHUB_REF": "refs/pull/7/merge"}))
+        stack.enter_context(mock.patch.object(driver, "git_value", side_effect=self.git_value))
+        stack.enter_context(mock.patch.object(driver.subprocess, "check_output", side_effect=self.check_output))
+        return stack
+
+
+class CommittedSourceStagingTests(unittest.TestCase):
+    def temporary(self):
+        return tempfile.TemporaryDirectory(dir=Path(os.environ["RUNNER_TEMP"]).resolve())
+
+    def test_closed_committed_stage_copies_exact_lock_and_reuses_one_immutable_identity(self):
+        with self.temporary() as temporary:
+            fixture = CommittedStageFixture(Path(temporary))
+            with fixture.patches(), mock.patch.object(driver, "source_context", side_effect=AssertionError("release policy")), \
+                    mock.patch.object(driver, "runtime_source_context", side_effect=AssertionError("consumer policy")):
+                expected = driver.capture_driver_source(fixture.root)
+                source = driver.stage_source(fixture.root, fixture.work, expected=expected)
+                self.assertEqual(source, fixture.work / "source")
+                self.assertEqual((expected.commit, expected.tree), (fixture.commit, fixture.tree))
+                self.assertEqual(expected.objects, fixture.objects)
+                self.assertIsInstance(expected.files, tuple)
+                lock = next(row for row in expected.files if row.path == "Cargo.lock")
+                self.assertEqual(lock.raw_bytes, fixture.files["Cargo.lock"])
+                self.assertEqual(lock.blob, fixture.blobs["Cargo.lock"])
+                self.assertEqual(lock.size, len(lock.raw_bytes))
+                self.assertEqual(lock.sha256, driver.hashlib.sha256(lock.raw_bytes).hexdigest())
+                with self.assertRaises(AttributeError):
+                    expected.tree = "f" * 40
+                with self.assertRaises(AttributeError):
+                    lock.raw_bytes = b"new baseline"
+                # Ordinary Cargo outputs remain outside the sealed source.
+                (fixture.work / "target").mkdir()
+                (fixture.work / "target/output").write_bytes(b"not a source input")
+                (fixture.work / "cargo-home").mkdir()
+                driver.verify_staged_source(fixture.root, source, expected)
+                self.assertFalse((fixture.work / driver.RECEIPT).exists())
+
+    def test_source_stage_default_signature_captures_then_returns_a_path(self):
+        with self.temporary() as temporary:
+            fixture = CommittedStageFixture(Path(temporary))
+            with fixture.patches():
+                source = driver.stage_source(fixture.root, fixture.work)
+                self.assertIsInstance(source, Path)
+                self.assertEqual((source / "Cargo.lock").read_bytes(), fixture.files["Cargo.lock"])
+
+    def test_ignored_config_extra_empty_directory_and_changed_checkout_bytes_reject_before_copy(self):
+        for mutation in ("config", "extra", "empty-directory", "missing", "bytes", "line-endings"):
+            with self.subTest(mutation=mutation), self.temporary() as temporary:
+                fixture = CommittedStageFixture(Path(temporary))
+                if mutation == "config":
+                    path = fixture.source / ".cargo/config.toml"
+                    path.parent.mkdir()
+                    path.write_bytes(b"[build]\nrustc-wrapper = 'unreviewed'\n")
+                elif mutation == "extra":
+                    (fixture.source / "ignored.txt").write_bytes(b"extra")
+                elif mutation == "empty-directory":
+                    (fixture.source / "ignored-empty").mkdir()
+                elif mutation == "missing":
+                    (fixture.source / "src/request.rs").unlink()
+                elif mutation == "bytes":
+                    (fixture.source / "src/request.rs").write_bytes(b"changed raw source\n")
+                else:
+                    (fixture.source / "Cargo.lock").write_bytes(fixture.files["Cargo.lock"].replace(b"\n", b"\r\n"))
+                with fixture.patches(), self.assertRaises((RuntimeError, OSError)):
+                    driver.stage_source(fixture.root, fixture.work)
+                self.assertFalse((fixture.work / "source").exists())
+
+    def test_mutating_scratch_tree_never_rebaselines_source_or_lock(self):
+        for mutation in ("config", "extra", "empty-directory", "missing", "bytes", "lock"):
+            with self.subTest(mutation=mutation), self.temporary() as temporary:
+                fixture = CommittedStageFixture(Path(temporary))
+                with fixture.patches():
+                    expected = driver.capture_driver_source(fixture.root)
+                    source = driver.stage_source(fixture.root, fixture.work, expected=expected)
+                    if mutation == "config":
+                        path = source / ".cargo/config.toml"
+                        path.parent.mkdir()
+                        path.write_bytes(b"[net]\noffline = false\n")
+                    elif mutation == "extra":
+                        (source / "ignored.txt").write_bytes(b"extra")
+                    elif mutation == "empty-directory":
+                        (source / "new-directory").mkdir()
+                    elif mutation == "missing":
+                        (source / "src/main.rs").unlink()
+                    elif mutation == "bytes":
+                        (source / "src/lib.rs").write_bytes(b"changed source\n")
+                    else:
+                        (source / "Cargo.lock").write_bytes(b"changed lock\n")
+                    with mock.patch.object(driver, "capture_driver_source", side_effect=AssertionError("rebaseline")), \
+                            self.assertRaisesRegex(RuntimeError, "inventory|bytes differ"):
+                        driver.verify_staged_source(fixture.root, source, expected)
+
+    def test_changed_checkout_head_objects_and_environment_cannot_replace_captured_identity(self):
+        for mutation in ("head", "objects", "environment", "dirty", "source", "source-and-baseline"):
+            with self.subTest(mutation=mutation), self.temporary() as temporary:
+                fixture = CommittedStageFixture(Path(temporary))
+                with fixture.patches():
+                    expected = driver.capture_driver_source(fixture.root)
+                    source = driver.stage_source(fixture.root, fixture.work, expected=expected)
+                    if mutation == "head":
+                        fixture.commit = "f" * 40
+                    elif mutation == "objects":
+                        fixture.objects = tuple((path, "f" * 40) for path, _ in fixture.objects)
+                    elif mutation == "environment":
+                        os.environ["GITHUB_SHA"] = "f" * 40
+                    elif mutation == "dirty":
+                        fixture.dirty = " M native/toolchain_driver/src/lib.rs"
+                    else:
+                        (fixture.source / "src/lib.rs").write_bytes(b"changed checkout\n")
+                        if mutation == "source-and-baseline":
+                            (source / "src/lib.rs").write_bytes(b"changed checkout\n")
+                    with self.assertRaisesRegex(RuntimeError, "captured|committed inputs"):
+                        driver.verify_staged_source(fixture.root, source, expected)
+
+    def test_initial_checkout_or_git_object_failure_cannot_create_stage(self):
+        for mutation in ("commit", "object", "dirty"):
+            with self.subTest(mutation=mutation), self.temporary() as temporary:
+                fixture = CommittedStageFixture(Path(temporary))
+                with fixture.patches():
+                    if mutation == "commit":
+                        os.environ["GITHUB_SHA"] = "f" * 40
+                    elif mutation == "object":
+                        fixture.objects = tuple((path, "malformed") for path, _ in fixture.objects)
+                    else:
+                        fixture.dirty = "?? scripts/unreviewed.py"
+                    with self.assertRaisesRegex(RuntimeError, "workflow source|Git object|committed inputs"):
+                        driver.stage_source(fixture.root, fixture.work)
+                    self.assertFalse((fixture.work / "source").exists())
+
+    def test_invalid_committed_paths_modes_and_missing_required_inputs_reject_before_copy(self):
+        entries = (b"120000 blob " + b"1" * 40 + b"\tlinked.rs\0",
+                   b"160000 commit " + b"1" * 40 + b"\tsubmodule\0",
+                   b"100644 blob " + b"1" * 40 + b"\t../escape\0",
+                   b"100644 blob " + b"1" * 40 + b"\t.cargo//config.toml\0",
+                   b"100644 blob invalid\tfile.rs\0", b"", b"not-nul-terminated")
+        for listing in entries:
+            with self.subTest(listing=listing), self.temporary() as temporary:
+                fixture = CommittedStageFixture(Path(temporary))
+                fixture.listing = listing
+                with fixture.patches(), self.assertRaises(RuntimeError):
+                    driver.stage_source(fixture.root, fixture.work)
+                self.assertFalse((fixture.work / "source").exists())
+        with self.temporary() as temporary:
+            fixture = CommittedStageFixture(Path(temporary))
+            fixture.listing = b"".join(entry + b"\0" for entry in fixture.listing.split(b"\0")
+                                       if entry and b"\tCargo.lock" not in entry)
+            with fixture.patches(), self.assertRaisesRegex(RuntimeError, "lock or executable"):
+                driver.capture_driver_source(fixture.root)
+
+    def test_linked_source_components_and_hardlinked_files_reject(self):
+        for where in ("checkout", "scratch"):
+            for link_kind in ("file", "directory", "hardlink"):
+                with self.subTest(where=where, link_kind=link_kind), self.temporary() as temporary:
+                    fixture = CommittedStageFixture(Path(temporary))
+                    with fixture.patches():
+                        expected = driver.capture_driver_source(fixture.root)
+                        source = driver.stage_source(fixture.root, fixture.work, expected=expected)
+                        target = fixture.source if where == "checkout" else source
+                        original = target / "src/request.rs"
+                        outside = Path(temporary) / "outside.rs"
+                        outside.write_bytes(original.read_bytes())
+                        original.unlink()
+                        try:
+                            if link_kind == "file":
+                                original.symlink_to(outside)
+                            elif link_kind == "hardlink":
+                                os.link(outside, original)
+                            else:
+                                folder = Path(temporary) / "outside-directory"
+                                folder.mkdir()
+                                (folder / "config.toml").write_bytes(b"ignored config")
+                                (target / ".cargo").symlink_to(folder, target_is_directory=True)
+                                original.write_bytes(fixture.files["src/request.rs"])
+                        except (OSError, NotImplementedError):
+                            self.skipTest("Hosted runner cannot create this link fixture")
+                        with self.assertRaisesRegex(RuntimeError, "link|Linked"):
+                            driver.verify_staged_source(fixture.root, source, expected)
+
+    def test_existing_destination_and_wrong_work_roots_are_never_overwritten(self):
+        with self.temporary() as temporary:
+            fixture = CommittedStageFixture(Path(temporary))
+            destination = fixture.work / "source"
+            destination.mkdir()
+            sentinel = destination / "preserve.txt"
+            sentinel.write_bytes(b"another owner")
+            with fixture.patches(), self.assertRaisesRegex(RuntimeError, "fresh"):
+                driver.stage_source(fixture.root, fixture.work)
+            self.assertEqual(sentinel.read_bytes(), b"another owner")
+            for work in (fixture.root / "scratch", fixture.root.parent, fixture.work / "missing"):
+                with self.subTest(work=work), fixture.patches(), self.assertRaises((RuntimeError, ValueError)):
+                    driver.stage_source(fixture.root, work)
+
+    def test_copy_mutation_is_detected_before_stage_is_returned(self):
+        with self.temporary() as temporary:
+            fixture = CommittedStageFixture(Path(temporary))
+            real_copy = driver.shutil.copytree
+            def substitute(source, destination, *arguments, **options):
+                result = real_copy(source, destination, *arguments, **options)
+                if Path(destination) == fixture.work / "source":
+                    (Path(destination) / "src/lib.rs").write_bytes(b"changed during copy\n")
+                return result
+            with fixture.patches():
+                expected = driver.capture_driver_source(fixture.root)
+                with mock.patch.object(driver.shutil, "copytree", side_effect=substitute), \
+                        self.assertRaisesRegex(RuntimeError, "bytes differ"):
+                    driver.stage_source(fixture.root, fixture.work, expected=expected)
+
+    def test_duplicate_git_entries_and_nonregular_source_files_fail_closed(self):
+        with self.temporary() as temporary:
+            fixture = CommittedStageFixture(Path(temporary))
+            fixture.listing += fixture.listing.split(b"\0")[0] + b"\0"
+            with fixture.patches(), self.assertRaisesRegex(RuntimeError, "duplicated"):
+                driver.capture_driver_source(fixture.root)
+        with self.temporary() as temporary:
+            fixture = CommittedStageFixture(Path(temporary))
+            with fixture.patches():
+                expected = driver.capture_driver_source(fixture.root)
+                source = driver.stage_source(fixture.root, fixture.work, expected=expected)
+                path = source / "src/lib.rs"
+                path.unlink()
+                path.mkdir()
+                with self.assertRaisesRegex(RuntimeError, "inventory"):
+                    driver.verify_staged_source(fixture.root, source, expected)
+
+    def test_source_mode_and_complete_inventory_errors_cannot_pass(self):
+        if os.name == "nt":
+            self.skipTest("Executable Git modes are checked on POSIX hosts")
+        with self.temporary() as temporary:
+            fixture = CommittedStageFixture(Path(temporary))
+            with fixture.patches():
+                expected = driver.capture_driver_source(fixture.root)
+                source = driver.stage_source(fixture.root, fixture.work, expected=expected)
+                (source / "src/lib.rs").chmod(0o755)
+                with self.assertRaisesRegex(RuntimeError, "executable mode"):
+                    driver.verify_staged_source(fixture.root, source, expected)
+        with self.temporary() as temporary:
+            fixture = CommittedStageFixture(Path(temporary))
+            with fixture.patches():
+                expected = driver.capture_driver_source(fixture.root)
+                source = driver.stage_source(fixture.root, fixture.work, expected=expected)
+                def unreadable(*args, **kwargs):
+                    kwargs["onerror"](PermissionError("fixture directory denied"))
+                    return iter(())
+                with mock.patch.object(driver.os, "walk", side_effect=unreadable), \
+                        self.assertRaisesRegex(RuntimeError, "complete driver source"):
+                    driver.verify_staged_source(fixture.root, source, expected)
+
+    def test_unhosted_stage_and_verifier_stop_before_git_or_copy(self):
+        with mock.patch.object(driver, "require_hosted_runner", side_effect=RuntimeError("hosted-only")), \
+                mock.patch.object(driver, "git_value") as git, \
+                mock.patch.object(driver.shutil, "copytree") as copytree:
+            for call in (lambda: driver.capture_driver_source(Path("root")),
+                         lambda: driver.stage_source(Path("root"), Path("work")),
+                         lambda: driver.verify_staged_source(Path("root"), Path("work/source"), object())):
+                with self.assertRaisesRegex(RuntimeError, "hosted-only"):
+                    call()
+            git.assert_not_called()
+            copytree.assert_not_called()
+
+
+class BuildSourceFenceTests(unittest.TestCase):
+    def run_fixture(self, base, mutation=None, failure=False, pure_failure=None):
+        fixture = CommittedStageFixture(base)
+        stage, toolchain, ndk = base / "runtime-stage", base / "toolchain", base / "ndk"
+        for path in (stage, toolchain, ndk):
+            path.mkdir()
+        work = base / "build-work"
+        events = []
+        rustc, cargo = toolchain / "bin/rustc", toolchain / "bin/cargo"
+        tools = base / "ndk-tools"
+        (tools / "bin").mkdir(parents=True)
+        for target, _, _ in driver.ABIS.values():
+            (tools / "bin" / (target + str(driver.ANDROID_API) + "-clang")).write_bytes(b"never run")
+        record = {"schema": 1, "fixture": True}
+        real_verify = driver.verify_staged_source
+        expected_seen = []
+        def verify(root, source, expected):
+            expected_seen.append(expected)
+            events.append("verify")
+            real_verify(root, source, expected)
+        calls = []
+        def command(arguments, **kwargs):
+            label = "fetch" if arguments[1] == "fetch" else "build-" + arguments[arguments.index("--target") + 1]
+            events.append(label)
+            calls.append(label)
+            self.assertIn("--locked", arguments)
+            if label != "fetch":
+                self.assertIn("--offline", arguments)
+                output = work / "target" / arguments[arguments.index("--target") + 1] / "release/qfli_toolchain_driver"
+                output.parent.mkdir(parents=True)
+                output.write_bytes(b"mocked Android bytes; not execution evidence")
+            if mutation == label:
+                (work / "source/Cargo.lock").write_bytes(b"mutation by mocked Cargo\n")
+            if (failure and mutation == label) or pure_failure == label:
+                raise subprocess.CalledProcessError(9, arguments)
+            return subprocess.CompletedProcess(arguments, 0)
+        def receipt(*args, **kwargs):
+            events.append("receipt")
+            return record
+        with fixture.patches(), mock.patch.object(driver.sys, "platform", "linux"), \
+                mock.patch.object(driver, "source_context", return_value=({}, {})) as policy, \
+                mock.patch.object(driver, "driver_source_record") as record_policy, \
+                mock.patch.object(driver, "pinned_toolchain", return_value=(rustc, cargo)), \
+                mock.patch.object(driver, "verify_ndk", return_value=tools), \
+                mock.patch.object(driver, "json_input", return_value={}), \
+                mock.patch.object(driver, "verify_runtime_inputs", return_value={abi: {} for abi in driver.ABIS}), \
+                mock.patch.object(driver, "verify_manifest_inputs", return_value=({}, VALID_LIMITS)), \
+                mock.patch.object(driver, "verify_ndk_flags"), \
+                mock.patch.object(driver, "generated_config", return_value=({}, b"{}\n")), \
+                mock.patch.object(driver, "inspect_driver_elf"), \
+                mock.patch.object(driver, "verify_staged_source", side_effect=verify), \
+                mock.patch.object(driver, "expected_receipt", side_effect=receipt) as receipt_call, \
+                mock.patch.object(driver, "verify_driver_build") as final_verify, \
+                mock.patch.object(driver.subprocess, "run", side_effect=command):
+            if mutation or pure_failure:
+                if mutation:
+                    with self.assertRaisesRegex(RuntimeError, "bytes differ"):
+                        driver.build_drivers(stage, toolchain, ndk, work, root=fixture.root)
+                else:
+                    with self.assertRaises(subprocess.CalledProcessError):
+                        driver.build_drivers(stage, toolchain, ndk, work, root=fixture.root)
+                receipt_call.assert_not_called()
+                final_verify.assert_not_called()
+                self.assertFalse((stage / driver.RECEIPT).exists())
+                self.assertFalse(any((stage / "jniLibs").rglob(driver.DRIVER)))
+            else:
+                self.assertEqual(driver.build_drivers(stage, toolchain, ndk, work, root=fixture.root), record)
+                final_verify.assert_called_once_with(stage, {}, root=fixture.root)
+                receipt_call.assert_called_once_with(stage, {}, root=fixture.root)
+            self.assertEqual(policy.call_count, 2)
+            record_policy.assert_called_once_with(fixture.root)
+        self.assertTrue(expected_seen)
+        self.assertTrue(all(expected is expected_seen[0] for expected in expected_seen))
+        for index, event in enumerate(events):
+            if event == "fetch" or event.startswith("build-"):
+                self.assertEqual(events[index - 1], "verify")
+                self.assertEqual(events[index + 1], "verify")
+        if not mutation and not pure_failure:
+            self.assertEqual(events[-2:], ["verify", "receipt"])
+        return calls
+
+    def test_real_build_api_verifies_same_snapshot_around_fetch_and_each_abi_before_receipt(self):
+        with tempfile.TemporaryDirectory(dir=Path(os.environ["RUNNER_TEMP"]).resolve()) as temporary:
+            calls = self.run_fixture(Path(temporary))
+        self.assertEqual(calls, ["fetch", *["build-" + target for target, _, _ in driver.ABIS.values()]])
+
+    def test_unmodified_source_still_verifies_when_cargo_fails(self):
+        for command in ("fetch", *["build-" + target for target, _, _ in driver.ABIS.values()]):
+            with self.subTest(command=command), \
+                    tempfile.TemporaryDirectory(dir=Path(os.environ["RUNNER_TEMP"]).resolve()) as temporary:
+                self.run_fixture(Path(temporary), pure_failure=command)
+
+    def test_successful_or_failed_cargo_mutation_cannot_reach_receipt_or_leave_driver_outputs(self):
+        commands = ["fetch", *["build-" + target for target, _, _ in driver.ABIS.values()]]
+        for command in commands:
+            for failure in (False, True):
+                with self.subTest(command=command, failure=failure), \
+                        tempfile.TemporaryDirectory(dir=Path(os.environ["RUNNER_TEMP"]).resolve()) as temporary:
+                    self.run_fixture(Path(temporary), mutation=command, failure=failure)
 
 
 class ModuleManifestAnchorTests(unittest.TestCase):
