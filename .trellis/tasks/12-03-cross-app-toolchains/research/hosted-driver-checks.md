@@ -1,110 +1,117 @@
-# Hosted driver parser bootstrap
+# Hosted driver committed-lock validation
 
-Source implementation is ready for coordinator review. Hosted execution is
-pending publication. This record reports no passing run.
+Status: SOURCE READY for coordinator review; committed-lock hosted validation
+is **UNRUN**. Publication permission is pending. The historical candidate-lock
+runs below retain their original scope and do not validate this new path.
 
 ## Change boundary
 
-The standalone parser has real Rust unit tests and no committed standalone
-Cargo.lock at this slice. Existing Python helper discovery does not execute
-those Rust tests. Add one hosted Ubuntu job that prepares the existing pinned
-minimal compiler, generates a reviewable candidate lock in runner scratch,
-and executes the parser tests offline. Changes are limited to the new
-`.github/workflows/toolchain-driver-checks.yml` and this report.
+The reviewed standalone Cargo.lock is already delivered and committed. Normal
+PR checks must test that exact crate and lock, not regenerate a candidate from
+the adapter lock. Changes in this slice are limited to
+`.github/workflows/toolchain-driver-checks.yml` and this report. P5 separately
+owns the reusable staging/validation helper and its regression suite.
 
-The coordinator owns publication, run inspection and lock adoption. P5 owns
-the crate, lock preparation helper and helper regressions. P4 owns the native
-adapter/header slice. Concurrent source edits remain under their ownership.
+Keep the ordinary PR trigger, default merge checkout, pinned toolchain,
+helper regressions, existing job/artifact/log names and false runtime/device
+flags. No driver receipt, capability, package, runtime or device interface is
+changed. The coordinator owns review, publication and hosted execution.
 
 ## Reused source interfaces
 
 | Source | Interface used |
-|---|---|
-| `scripts/ci_native_runtime.py` | `Runner(work, output)`, `Runner.toolchain(host, reference=False)`, `Runner.run(...)` |
-| `scripts/miri_build_support.py` | Existing `compiler_identity` verification through `Runner.toolchain` binds Rust version and commit |
-| `scripts/toolchain_driver_build.py` | `prepare-lock --toolchain <absolute-toolchain> --work-root <fresh-scratch>` and `command_environment(work, toolchain)` |
-| `native/toolchain_driver/src/request.rs` | Actual `request::tests::*` lexical/correlation/semantic corpus |
+| --- | --- |
+| `scripts/ci_native_runtime.py` | Existing `Runner`, `Runner.toolchain('x86_64-unknown-linux-gnu', reference=False)` and `Runner.run(...)` |
+| `scripts/android_toolchain_gate.py` | Existing raw producer `capture_source(ROOT)` for checkout/input/workflow/run evidence, including ordinary fork merge producers |
+| `scripts/toolchain_driver_build.py` | P5-agreed `capture_driver_source(ROOT)`, `stage_source(ROOT, work, expected=expected)`, `verify_staged_source(ROOT, source, expected)` and unchanged `command_environment(work, toolchain)` |
+| `native/toolchain_driver/src/lib.rs` | Actual parser and private Linux-x64 driver/events/paths/process/runtime library tests |
 
-`Runner.toolchain('x86_64-unknown-linux-gnu', reference=False)` uses the
-existing minimal rustup recipe without compiler-private metadata. It checks
-the pinned host, Rust version 1.98.1 and compiler commit
-`48a229ceaefd4985c50990b14116b6d856af0985`. The workflow also retains actual
-`rustc -vV` output in the compiler-identity log. No setup action or bootstrap
-recipe is invented.
+The P5-coordinated API captures one frozen in-memory `DriverSourceIdentity`.
+It holds resolved root, commit, crate tree, immutable input-object tuples and
+frozen file records. Each file record provides crate-relative path, mode,
+blob, size, SHA-256 and raw bytes. Do not JSON-serialize the entire identity.
+Use its `Cargo.lock` row for published lock evidence. Reuse the same captured
+identity throughout the job; never recapture a mutated staged tree as expected.
 
-P5 froze these scratch paths for the workflow: `WORK/source/Cargo.lock`,
-`WORK/cargo-home` and `WORK/target`. Both preparation and tests use the owner
-`command_environment` API so offline tests use the prepared Cargo cache. The
-test environment retains the selected toolchain's library path.
+`stage_source` takes an existing work directory below RUNNER_TEMP and refuses
+an existing `work/source`, linked/overlapping inputs or inventory drift. Cargo
+cache and target outputs stay at `WORK/cargo-home` and `WORK/target`, outside
+`WORK/source`. The workflow creates a fresh mode0700 work directory. Other
+helper callers may already have NDK flag probes in their own work directory.
 
-The initial helper fetched the adapter manifest, whose `../miri` path source
-is absent from this checkout. P5 corrected that prerequisite before workflow
-integration: seed the scratch standalone crate from the reviewed adapter
-lock, run standalone `cargo metadata --no-deps`, verify every resulting
-registry source/version/checksum against the baseline, then `cargo fetch
---locked` and `cargo metadata --locked --offline`. The workflow calls this
-corrected owner CLI. It does not fetch the adapter manifest or require Miri
-source for parser tests.
+The existing minimal toolchain recipe stays unchanged: Rust `1.98.1`, commit
+`48a229ceaefd4985c50990b14116b6d856af0985`, without rustc-dev/private Miri
+metadata. Retain the selected toolchain's actual `rustc -vV` log and library
+path. No replacement bootstrap, dependency pin or compiler installation recipe
+is introduced by this slice.
 
-## Hosted job contract
+## Exact proposed hosted behavior
 
-- Run ordinary `pull_request` events targeting main with default merge checkout.
-  Run main pushes that change this workflow, native sources, scripts or app helpers.
-- Require `GITHUB_ACTIONS=true`, `RUNNER_ENVIRONMENT=github-hosted` and
-  `HEAD == GITHUB_SHA`. Keep `contents: read`, disabled persisted checkout
-  credentials and the repository's existing immutable action pins.
-- Require the parser crate/source, baseline lock, bootstrap helper, driver
-  helper and Python regression file before execution. Missing rustup, linker
-  driver, dependencies, imports or test discovery fails the job.
-- Run `test_toolchain_driver_build.py` explicitly. Preserve pipeline failures.
-- Generate the candidate lock in fresh `RUNNER_TEMP` scratch. The helper prints
-  `BEGIN REVIEWABLE native/toolchain_driver/Cargo.lock` and its matching
-  `END REVIEWABLE` marker around the actual Cargo-generated source.
-- Run actual `cargo test --lib --locked --offline -- --list --format terse`.
-  Require nonempty `request::tests::*` discovery, then execute the same library
-  suite with `--include-ignored --nocapture`. Require unchanged lock bytes.
-- Retain source/run/attempt metadata, helper/bootstrap/compiler/test logs,
-  candidate Cargo.lock and its SHA-256 on GitHub for 14 days under artifact
-  `toolchain-driver-parser-diagnostics`. No artifact download or repository
-  auto-commit is part of this workflow.
-  Print the candidate hash before parser execution and the result metadata
-  after success so the coordinator can review them through hosted logs.
+1. Require the committed standalone lock as well as crate sources, the adapter
+   reference lock, producer guard, pinned-toolchain helper and helper tests.
+2. Execute `test_toolchain_driver_build.py` through the existing explicit
+   helper step; retain its log and propagate pipeline failure.
+3. Capture raw producer identity and P5's committed-source identity before
+   dependency preparation. Both require raw HEAD/GITHUB_SHA and committed Git
+   input checks; neither applies the narrower release consumer source context.
+4. Prepare the existing pinned toolchain and stage a byte-identical committed
+   crate with `stage_source(..., expected=expected)`. Keep its committed lock.
+5. Use the same source, Cargo cache, target directory and selected toolchain
+   for these commands, with `cwd=source`:
 
-All compiler/cache/test output stays below `RUNNER_TEMP`. The artifact contains
-diagnostics and lock source, not compiler caches or Android package outputs.
+   ```text
+   cargo fetch --locked --manifest-path WORK/source/Cargo.toml
+   cargo test --lib --locked --offline --manifest-path WORK/source/Cargo.toml -- --list --format terse
+   cargo test --lib --locked --offline --manifest-path WORK/source/Cargo.toml -- --include-ignored --nocapture
+   ```
 
-## Evidence boundary and adoption
+6. Before every Cargo command, call `verify_staged_source` against the original
+   frozen identity. Call it again from `finally` after every command, including
+   failed commands. Also recheck raw producer evidence and exact lock bytes.
+   Mutation is a failure, not a new input or a reason to regenerate a lock.
+7. Require nonempty `request::tests::*` discovery. Run the full library suite,
+   including private modules and ignored tests, without a parser-only filter.
+   Report parser and complete-library discovery counts/lists separately.
+8. Preserve `toolchain-driver-parser-diagnostics` for 14 days. Keep source/run/
+   attempt metadata, source-input evidence, helper/compiler/fetch/list/test logs
+   and a copy of the already committed lock. No cache or executable is uploaded.
 
-The job name is `Hosted parser bootstrap`; its successful result status is
-`parser_bootstrap_passed_not_release_gate`. Tests use a generated candidate
-lock under `--locked --offline`. This establishes parser regression behavior
-for those logged candidate dependency bytes. It does not establish a committed
-standalone-lock release build.
+The job key/name and `parser-bootstrap.log` / `parser-bootstrap.json` paths
+remain for continuity. The new result status is
+`committed_lock_tests_passed_not_release_gate`, not the historical candidate
+bootstrap status. Its fields identify committed lock hash/blob/size, crate
+commit/tree/input objects, checkout/run/attempt, parser/library counts and
+`runtimeExecuted=false`, `deviceExecuted=false`.
 
-The coordinator must inspect the generated lock text, commit the reviewed
-standalone Cargo.lock and run the real committed-source release build gate.
-P5's `build` path already requires the committed driver source/lock/header
-identities before actual dual-ABI builds. The bootstrap does not relax that
-requirement or manufacture a driver receipt.
+## Candidate generation and release boundary
 
-Native ABI/descriptor execution, the genuine PIE driver, declared action
-behavior, API 29, x86_64 16 KiB pages, Next-UID signer/gate checks, packaging,
-promotion and signing remain separate acceptance evidence. Parser and helper
-success leaves `runtimeExecuted=false` and `deviceExecuted=false`. Capability
-profiles remain unchanged.
+The explicit `prepare-lock --toolchain ... --work-root ...` API remains a
+separate hosted candidate-generation operation. It may seed the adapter graph
+and emit full reviewable source markers. Normal PR committed-lock tests no
+longer call it. No candidate generation, lock recapture or another lock commit
+is required for the already delivered lock.
 
-## Validation record
+Release `source_context`, `driver_source_record`, `verify_driver_build` and
+schema-1 `native-driver-build.json` remain unchanged. The parser producer path
+admits ordinary fork merge checkouts under raw Git guards; this neither admits
+fork artifacts to downstream consumers nor changes release source policy.
 
-Local work was source reading, read-only Git inventory, Herdr API coordination,
-and edits to the two assigned files. No local build, tests, syntax checks,
-linters, dependency preparation, downloads, artifact generation, Git writes
-or CI control ran. Source review is not a hosted validation pass.
+Committed-lock library tests establish only their actual hosted compile/test
+result. Genuine dual-ABI PIE builds/ELF checks, native ABI/descriptor execution,
+Android API29/ps16k execution, Next-UID/signers, packaging, promotion and signing
+remain separate gates. Capability profiles are not changed.
 
-After publication, the coordinator records checkout SHA, run ID, attempt, job
-conclusion, candidate-lock SHA-256 and test count from the real hosted job.
-Failure logs must be inspected and corrected before this check is accepted.
+## Current validation record
 
-## 2026-12-04 hosted lock source capture
+**UNRUN:** no new hosted execution or passing result is claimed for this slice.
+After publication is authorized, record exact checkout/source SHA, run ID,
+attempt, compiler/lock identities, helper count, parser count, full library
+count and actual job conclusions. Inspect and fix failures before acceptance.
+Local work is assigned source edits, source/Git/hash inventory and Herdr API
+coordination only. No local build/test/syntax/lint/analysis, installation,
+restore, download, Git write or CI control ran.
+
+## 2026-12-04 historical hosted lock source capture
 
 Run `47213875797`, attempt `1`, completed successfully on the GitHub-hosted
 Ubuntu 24.04 runner. Job `144638104543` (`Hosted parser bootstrap`) passed
@@ -142,15 +149,22 @@ API and the run-head Git object identify that same baseline blob. The direct
 pins remain `serde 1.0.228`, `serde_json 1.0.149` and `libc 0.2.186`; all
 registry entries retain the reviewed crates.io source and checksums.
 
-The earlier `metadata --no-deps` preparation description above records the
-initial slice. Run `47201917950` exposed that it did not produce the required
-resolved lock. P5 removed that flag while retaining exact lock validation.
+The historical candidate helper initially used `metadata --no-deps`.
+Run `47201917950` exposed that it did not produce the required resolved lock.
+P5 removed that flag while retaining exact lock validation.
 Successful run `47213875797` used the corrected full standalone resolution.
 
-This capture supplies reviewed hosted-generated source for coordinator
-commit. The source-file copy has not established committed-lock builds or
-driver/device execution. The coordinator must publish it and inspect new
-exact-source hosted validation before accepting the committed lock gate.
-Local work for this capture was GitHub metadata/log inspection, immutable Git
-source reading and the two authorized source/evidence edits. No local Cargo,
-test, syntax, lint, build, dependency installation or Git/CI write ran.
+At that historical capture, the coordinator still needed to commit the
+reviewed source and establish a committed-lock gate. That delivery is now
+complete: commit `1a7d6e8dc84821308234b79af36a489554fc2daa`, lock blob
+`5e4ae9401105fb3d2f1756c70db34b3594202d29`, 2862 bytes, SHA-256
+`4a44fc41c89f4d3eeaf23e8d64571724e628f88a9ddec21c9bf532b4ff09c711`.
+The starting source for this workflow change, `9d7a80d1d7174a3635525dfef2fcde69419daac3`,
+retains that exact blob. Do not recapture or regenerate it for this task.
+
+The historical candidate run does not establish committed-lock builds or
+native/device execution. The new committed-source path above remains UNRUN.
+Local work for the original capture was GitHub metadata/log inspection,
+immutable Git source reading and the two authorized source/evidence edits.
+No local Cargo, test, syntax, lint, build, dependency installation or Git/CI
+write ran for that capture.
