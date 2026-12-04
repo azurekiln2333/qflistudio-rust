@@ -130,6 +130,79 @@ Candidate build, driver receipt, native runtime, hosted action execution,
 Next-UID gate, promotion and signing are separate proofs. Missing gate/uploader/
 verifier pins cannot be replaced by an empty profile or source-review ACK.
 
+## Driver lifecycle and producer boundary
+
+### 1. Scope and trigger
+
+Apply this contract to `native/toolchain_driver/src/{driver,events,process,runtime}.rs`,
+the native header collector and the module's selected-runtime consumer.
+It preserves exact producer bytes and cancellation results across output draining.
+
+### 2. Signatures
+
+The driver loads `qfli_miri_create_analysis_with_project`,
+`qfli_miri_create_snapshot_run` and `qfli_miri_toolchain_output_status`
+from the selected adapter. `qfli_toolchain.h` defines these optional symbols;
+the ABI version, legacy headers and old layouts remain unchanged.
+The sole receipt verifier is `verify_driver_build(stage, selection, root=ROOT)`.
+
+### 3. Contracts
+
+The producer stages `qfli_toolchain.h` only when its source is a regular file.
+Reject a link or non-file at that path. When the selected producer's native
+tree matches the current source, require the additive header and compare its
+raw bytes. Historical producer acceptance retains the two legacy headers;
+the consumer inventory contains exactly the headers required for that producer.
+
+After cancellation or deadline, drain and discard text and latch output
+truncation. If a JSON frame has started, finish it within the original deadline
+before writing a terminal event. Do not grant a new timeout grace period.
+Expected stop-related Interrupted/TimedOut writes do not replace cancelled/130
+or timeout/124 with protocol_error. Join the worker and finish active poll/cancel
+calls before final queries and session destruction. Continue draining during
+destruction, close the capture writers, then flush the bounded decoders.
+
+A driver receipt validates source/input consistency. Rehashing a substituted
+binary and rewriting its receipt does not independently prove its provenance.
+The external manifest digest must be trusted by the same-run producer/gate;
+manifest projection binds both driver hashes and compiled limits. Promotion
+still requires the independent candidate and gate receipt.
+
+### 4. Validation and error matrix
+
+| Condition | Required result |
+| --- | --- |
+| Current-native producer lacks or changes the additive header | Reject selected payload |
+| Header source is a link or non-file | Reject producer staging |
+| Cancellation with pending partial UTF-8 output | Drain/drop, retain cancelled/130 |
+| Original deadline expires while writing | No grace period or new text frames |
+| Driver and receipt change but manifest digest stays fixed | Reject manifest projection |
+| Manifest changes too but externally supplied digest stays fixed | Reject manifest digest |
+| Hosted library tests pass | Record library evidence; runtime/device flags stay false |
+
+### 5. Good, base and bad cases
+
+Good: an exact current producer delivers all three headers and unchanged native
+bytes. Base: a compatible historical producer retains its original two-header
+inventory. Bad: admit a changed PIE through a self-recomputed receipt alone.
+
+### 6. Required assertions
+
+Hosted header regressions cover missing/matching/drifted current headers and
+historical compatibility. Driver tests include cancellation through all five
+partial UTF-8 decoders, deadline expiry and an already-started frame with a
+real 4096-byte pipe. Keep the complete `--lib --locked --offline` suite, including
+all A46 parser cases. Real Android C/PIE, API29, 16-KiB and Next-UID execution
+remain separate required gates.
+
+### 7. Wrong and correct patterns
+
+Wrong: treat a cancellation write error as protocol_error or start a fresh
+terminal timeout. Correct: discard stopped text, preserve the cancellation
+outcome, and finish any started frame only within the original deadline.
+Wrong: call a self-rehashed receipt independent binary authentication.
+Correct: retain the trusted external digest and same-run candidate/gate proof.
+
 ## Hosted regression requirements
 
 Cloud checks must explicitly discover the module suite on its Ubuntu, Windows
