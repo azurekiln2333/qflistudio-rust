@@ -14,6 +14,12 @@ Apply to `.github/workflows/app-installers.yml`, `app-quality.yml` and
 checkout, SDK inputs, runtime restoration, packaging or report publication require
 these contracts and their failure regressions to remain aligned.
 
+All build/check workflows run on ordinary `pull_request` targeting main.
+Code/workflow changes publish on a branch and merge only after every PR
+workflow succeeds. Final main workflows must also succeed. Product rollout
+uses the user's branch/PR authorization; historical migration push-gate
+paragraphs describe that earlier handover rather than this publication path.
+
 Installer targets are Android `arm64-x64`, iOS `arm64`, OHOS `arm64`, Linux
 `x64`, Windows `x64`, and macOS `arm64`/`x64`. Android produces two APKs, not
 three-ABI coverage. Android armv7 remains pending across compiler/backend, ELF32,
@@ -276,7 +282,97 @@ Clear `app.signingConfigs`, remove product `signingConfig` and
 CLI spelling or environment flag alone is not this typed Hvigor contract.
 Build with `flutter build hap --release --target lib/main.dart
 --no-codesign --target-platform ohos-arm64`. Restore both original files byte
-for byte in `finally`, including on failure. Record unsigned state and never
+for byte in `finally`, including on failure. Before leaving that same typed
+no-sign context, invoke the pinned Flutter SDK's `flutter build app` with the
+same release, target, codesign and target-platform arguments as the HAP build.
+The pinned SDK forwards the complete Flutter build configuration to Hvigor's
+`assembleApp`, including icon tree-shaking, target ABIs and Dart defines.
+Do not substitute a direct Hvigor call with a partial property list: its Flutter
+plugin can rebuild different assets and native snapshots. Validate the pinned
+OHOS SDK wrapper, reject a project wrapper override and prepend the pinned
+command-line-tools bin directory to the shared HAP/APP environment PATH.
+Freeze a separate copy of the Flutter-produced HAP before `assembleApp` can
+rewrite module outputs. Bind that copy to its original size/hash, source,
+core, SDK and installed runtime inputs. Retain the assembled APP unchanged.
+Never rename a HAP or arbitrary ZIP to APP.
+Bind `reports/ohos-build-products.json` to the matching manifest record.
+Use `schemaVersion=2` with `source`, `sourceCommit`, `coreCommit`,
+`flutterCommit`, `ohosSdk`, `nativeRuntime`, `bundleIdentifier`, `sourceApp`,
+`originalHap`, `embeddedHap` and `products`. `products` has exactly `hap` and
+`app`; each row records relative path, filename, size and SHA-256.
+The separate `manifest.ohosOriginalHap` records the frozen file plus
+`buildIdentity`; it must equal the report's `originalHap`. `embeddedHap`
+binds member filename/size/hash to `appSha256` and the original-payload proof.
+Reject old schemas and mismatched report/manifest identities.
+Validate its source, core, Flutter, OHOS SDK and installed runtime identities
+before retaining intermediates, staging packages and finalizing publication.
+Bind the complete installer source tuple (repository, commit, ref, event,
+run ID and attempt) to the current workflow through the existing offline
+source-context guard. A matching source SHA and native producer alone do not
+authorize replay from another installer run or attempt.
+Each recorded product must remain a regular file under its expected output
+directory with the original size and SHA-256. Rehashing a substituted pair
+does not replace this build-record comparison.
+
+APP assembly can replace the nested HAP's root `pack.info` and recompress its
+ZIP entries. The original module HAP is therefore an independent payload
+reference, not the final paired HAP's container-byte expectation. See the
+rollout's `research/ohos-app-repacking.md` for immutable upstream source and
+the limits of that evidence; it does not prove the bundled SDK JAR's identity
+or a supported Hvigor flag to disable replacement.
+
+At the build boundary, inspect the APP's sole root-level HAP and compare it
+with the frozen pre-assembly HAP. Require identical regular-member path sets
+and streamed uncompressed sizes/SHA-256 values, excluding only root
+`pack.info`. Permit root `pack.info` insertion/replacement only when its bytes
+equal the APP's bounded root `pack.info`; retain all semantic app/version/module
+checks. Reject every other added, removed or modified payload member, including
+same-size substitutions. ZIP encoding, entry order and ordinary metadata may
+differ, but unsafe paths, duplicate/case-colliding names, links, special files,
+encryption and archive/metadata/expanded-byte bounds remain rejection gates
+for every archive layer.
+
+Stream the APP member once into an exclusive seekable temporary file with an
+actual-byte cap and SHA-256. Inspect that file, then promote its exact bytes
+to a distinct canonical output only after the checks pass. Never reconstruct
+the ZIP, overwrite the frozen original, buffer the whole HAP in memory or
+repeat random inner-ZIP reads over the outer compressed member stream.
+Confine `original-unsigned.hap` and `canonical-unsigned.hap` to
+`build/ohos-packaging-inputs/`. Retain the APP under its unsigned build-output
+path. Reject linked path components and a preexisting evidence directory.
+Record both original and canonical HAP identities, the unchanged APP identity
+and the nested member name/size/hash. Packaging and finalization must revalidate
+the original payload binding and exact canonical-HAP/APP-member byte equality.
+Count original HAP, canonical HAP and APP together under the existing 4 GiB
+retained-input limit. Retain the original evidence with those inputs. Extracting
+a matching pair from an unvalidated APP, or refreshing both hashes after a
+payload substitution, must never establish successful publication.
+
+The no-override Flutter command takes the effective version name/build number
+from `pubspec.yaml`. The pinned Flutter SDK writes `flutter.versionName` and
+`flutter.versionCode` to `ohos/local.properties`; its Hvigor plugin applies
+those fields to the in-memory app configuration during both package builds.
+Keep the bundle ID bound to `ohos/AppScope/app.json5`, but validate package
+versions against those effective Flutter inputs. The static AppScope version
+is not the generated package version: with AppScope code `1000000` and
+pubspec `1.0.0+1`, require generated code `1` and name `1.0.0`. Reject a wrong
+bundle or effective version with observed/expected diagnostic values. Do not
+derive the expected version from the package being verified. If command-line
+version overrides are introduced, bind them to the build record and verifier
+before accepting those outputs.
+
+`ohos_app_identity(root)` uses the existing numeric `read_version` contract:
+three numeric version components and an optional numeric build number.
+An absent build number or `+0` produces code `1`; positive numbers retain
+their numeric value. Reject source versions outside that supported grammar.
+
+Validate the APP's bounded `pack.info` against the source bundle ID/effective version
+and the HAP's entry module. Require one root-level nested HAP whose name maps
+to the package metadata and whose bytes equal the separately published HAP.
+Keep archive member, expanded-byte and metadata bounds. Finalization checks
+the expected format for each package filename and reuses the package verifier
+to recheck the source-bound pair and its recorded nested evidence.
+Record unsigned state and never
 include signing credentials. OHOS API26 SDK source is a checksummed third-party
 repackaged mirror, not proof of official producer provenance.
 
@@ -303,7 +399,7 @@ verification may produce `status=success`; Android coverage still remains
 | --- | --- | --- |
 | Android arm64/x64 | Two single-ABI APKs; Flutter/runtime bytes, ID, zipalign 16 KiB and debug certificate | Testing debug key, not store release |
 | iOS arm64 | IPA Payload layout, device architecture, Flutter/framework bytes and code identity; no app profile/signature | Unsigned, not device-ready |
-| OHOS arm64 | One unsigned HAP; source bundle ID, entry module, ABI, Flutter bytes and schema-1 runtime hashes | Unsigned, signature not verified |
+| OHOS arm64 | One unsigned HAP and APP; bundle ID, pack.info, nested HAP equality, entry module, ABI, Flutter bytes and schema-1 runtime hashes | Unsigned, signature not verified |
 | Linux x64 | DEB metadata, hosted install, installed hashes, dependencies and uninstall | Not applicable |
 | Windows x64 | Inno Setup EXE, x64 PE, silent hosted install, hashes and uninstall | Unsigned executable |
 | macOS arm64/x64 | DMG with selected architecture and ad hoc app verification | Ad hoc, not notarized |
@@ -335,7 +431,7 @@ pending. This source change is not an executed application-helper pass.
 
 Intermediates are separate `app-intermediates-<platform>-<arch>` artifacts under
 `build/app-intermediates/<platform>-<arch>/`, retained one day. Archive the exact
-Flutter inputs consumed by packaging: split APKs, unsigned HAP, Runner.app,
+Flutter inputs consumed by packaging: split APKs, unsigned HAP and APP, Runner.app,
 Linux bundle, Windows Release bundle or macOS app. Retain actual bytes in
 `flutter-packaging-inputs.tar.gz`, not only an inventory. `selection.json`
 records per-file size/hash, directory/link entries, archive hash/size,
@@ -346,6 +442,14 @@ Limit selected/archive bytes to 4 GiB and members to 30,000. Preserve only safe
 relative links within a selected bundle. Reject escapes, junctions, duplicates
 and changes before archiving. Remove partial output on failure. Never upload
 SDK, compiler, Gradle/Hvigor/CMake caches or the whole build root.
+
+`.github/release-artifacts.json` schema 1 selects main's `app-installers.yml`.
+Android `app-installer-android-arm64-x64` uses `packages/*.apk` and application
+ID `com.azurekiln.qfli.rustcore`. OHOS `app-installer-ohos-arm64` uses
+`packages/*.hap` and `packages/*.app`, bundle `com.azurekiln.qfli.rust`.
+The uploader preserves the packages directory. Hosted source policy compares
+the routing against actual app IDs, matrix, uploader and PACKAGE_NAMES.
+Production signing remains in qflistudio-release.
 
 ### Quality-only reports
 
@@ -485,6 +589,10 @@ root-test execution pass is established.
 | Mutable PR projection or changed head is used as historical checkout proof | Reject payload rebinding |
 | Newest compatible producer fails or polling deadline expires | Fail with diagnostics; do not reuse older success |
 | Persisted consumer source or PR merge binding changes | Reject offline before installing or using selected bytes |
+| OHOS APP omits pack.info or its nested HAP differs | Reject both-package publication |
+| APP rewrites only root pack.info and ZIP encoding | Validate independent original payload, then publish its exact nested HAP |
+| APP changes any other HAP payload or original evidence changes | Reject build record, packaging and finalization |
+| OHOS package bundle or effective pubspec version differs | Reject with expected/observed values; static AppScope version is not the expectation |
 | Producer hashes disagree, JNI-only corruption or extra payload | Reject before Flutter embedding |
 | OHOS typed properties malformed or build fails | Fail and restore both original config byte sequences |
 | iOS custom interpreter supplied as an empty, relative, missing or nonexecutable path | Fail the embed phase without trying a PATH fallback |
@@ -505,6 +613,11 @@ root-test execution pass is established.
 
 ## 5. Good / Base / Bad Cases
 
+- Good: APP assembly changes root `pack.info` and ZIP compression, every other
+  HAP member matches the frozen pre-assembly copy, and the published HAP equals
+  the APP member byte for byte.
+- Bad: replacing the standalone HAP with an APP member makes the pair equal
+  while losing the independent pre-assembly payload comparison.
 - Good: workflows select the reviewed immutable migration inputs, a fresh hosted runner verifies the
   producer-to-package byte chain, checks the exact installer set and publishes
   bounded reports with honest signing/device limits.
@@ -545,6 +658,8 @@ safe links, limits and partial-output removal.
 ordered parents, mutable projections, changed-head reuse, explicit IDs,
 pending-to-success, deadline expiry and newest terminal failures. Test numeric
 newest ordering in both API orders with IDs that differ from lexical order.
+Assert a newer successful compatible run supersedes an older failed or pending
+run while newest-run failed, cancelled and timed-out results remain rejections.
 Keep payload source/run/attempt mutation regressions. Assert offline replay
 does not call GitHub. Quality tests must prove actual shared-selector delegation,
 absence of selection after failure, complete fixture `GITHUB_*` source fields
@@ -613,7 +728,43 @@ does not claim those regressions have run or passed.
 
 Package tests must reject missing/extra packages, wrong ABI, wrong OHOS ID,
 stale runtime bytes, dishonest signing/device flags and absent desktop install
-verification. Require finalizer checksum/publication-failure cleanup assertions
+verification. OHOS regressions cover APP/HAP format
+selection, missing or mismatched pack.info fields, nested filename/byte drift,
+substituted valid package pairs and altered build-input identities. Exercise
+the real OHOS finalization path through the shared package verifier, including
+failure after staging. Verify the pinned `flutter build hap` and `flutter build
+app` commands differ only in product kind and share their environment, pinned
+Hvigor PATH and typed no-sign context. Both original configuration files must
+restore after either build fails. Reject project wrapper overrides and a
+missing/unpinned SDK wrapper. A changed `MaterialIcons-Regular.otf` payload
+must still fail the independent original-versus-nested comparison; never widen
+the `pack.info` exception to accommodate a second build's changed inputs.
+Use a fixture whose static AppScope code differs from the pubspec build number.
+Assert that the HAP and APP accept the effective Flutter version together and
+reject wrong bundle IDs, version names, or version codes. Cover the pinned
+SDK's build-number normalization without trusting generated metadata as input.
+Use real ZIP fixtures with independently generated original and nested HAPs.
+Cover root `pack.info` insertion/replacement plus changed compression/order,
+and prove every other member is unchanged. Reject changed, missing and extra
+payloads, mismatching nested/root `pack.info`, duplicate/colliding members,
+and each archive layer exceeding its member/expanded/metadata bounds. Assert
+malformed backslash names survive fixture serialization: Windows ZIP writers
+normalize them to slashes. Replace equal-length local/central header names
+after writing, assert both replacements and the decoded original filename,
+then exercise the real verifier on every archive layer.
+Assert
+the original copy is captured before mocked `assembleApp` rewrites its input,
+failed reconciliation produces no accepted record, and retention includes the
+independent original. Mutating a published pair and refreshing package-report
+hashes must still fail original/build-record revalidation and revoke publication.
+Reject installer run/attempt substitutions separately from native producer
+run/attempt substitutions, even when all package and source hashes match.
+After a previously successful finalization, corrupt an APP and refresh its
+byte records so the real validator reaches ZIP parsing. Require `BadZipFile`,
+decompression errors and premature EOF to revoke package files, staging and
+success reports, while preserving the independent original and rewriting
+failure checksums. A checksum mismatch alone does not cover this boundary.
+Require finalizer checksum/publication-failure cleanup assertions
 for both installer and quality reports. C's authored quality regressions cover
 private machine capture with separate stderr, redacted published logs, nonzero
 exit, checksum/hash-read failure, partial checksum plus diagnostic failure,
@@ -632,6 +783,13 @@ helper or application pass is established by Cloud checks 45894657274 at
 validation remains pending.
 
 ## 7. Wrong vs Correct
+
+Wrong: bypass the nested-HAP mismatch or copy the APP member into the published
+HAP without comparing it to the independently frozen Flutter output.
+
+Correct: allow only the verified root `pack.info` transformation and ZIP encoding
+differences, preserve original payload provenance, and retain exact final pair
+equality through staging and finalization.
 
 Wrong: pair unfiltered `flutter pub get` with `flutter build --no-pub`, then
 add the missing dev-only Android plugin to the release classpath.

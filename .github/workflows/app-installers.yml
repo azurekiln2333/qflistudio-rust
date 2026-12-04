@@ -1,6 +1,8 @@
 name: App installers
 
 on:
+  pull_request:
+    branches: [main]
   workflow_dispatch:
     inputs:
       runtime_run_id:

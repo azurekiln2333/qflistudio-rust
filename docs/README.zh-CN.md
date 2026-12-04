@@ -29,7 +29,7 @@ QFLIRustCore 是面向 Rust 学习者的离线编辑器和教程应用。
 ## 快速上手
 
 1. 打开 QFLIRustCore。
-2. 新建 Rust 项目。
+2. 创建 Rust 项目。
 3. 打开 `.rs` 文件。
 4. 编辑 Rust 源码。
 5. 点击**运行**。

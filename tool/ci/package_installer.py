@@ -39,6 +39,9 @@ ARMV7_BLOCKER = (
 )
 ANDROID_ABIS = {"arm64": "arm64-v8a", "x64": "x86_64"}
 DEB_NAME = "qfli-rust-core"
+MAX_OHOS_PACKAGE_BYTES = 4 * 1024**3
+MAX_OHOS_ARCHIVE_MEMBERS = 30000
+MAX_OHOS_METADATA_BYTES = 1024**2
 
 
 def require(condition, message):
@@ -128,6 +131,7 @@ def archive_index(bundle):
     folded = set()
     for entry in bundle.infolist():
         name = entry.filename.rstrip("/") if entry.is_dir() else entry.filename
+        require(entry.orig_filename == entry.filename, "Archive member contains a NUL character")
         safe_relative(name)
         require(name not in entries and name.casefold() not in folded,
                 f"Duplicate or case-colliding archive member: {name}")
@@ -153,6 +157,141 @@ def member_hash(bundle, entries, name):
         for block in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(block)
     return digest.hexdigest()
+
+
+def ohos_member_identity_matches_file(bundle, entries, name, path):
+    """Stream one OHOS ZIP member against a file and return its byte identity."""
+    require(name in entries and not entries[name].is_dir(), f"Package member is missing: {name}")
+    path = Path(path)
+    require(path.is_file() and not is_link(path), "Comparison input must be a regular file")
+    info = entries[name]
+    require(info.file_size == path.stat().st_size, f"Package member size differs: {name}")
+    digest, size = hashlib.sha256(), 0
+    with bundle.open(info) as member, path.open("rb") as source:
+        while True:
+            left, right = member.read(1024 * 1024), source.read(1024 * 1024)
+            require(left == right, f"Package member bytes differ: {name}")
+            size += len(left)
+            require(size <= MAX_OHOS_PACKAGE_BYTES, "OHOS package member exceeds its expanded-byte bound")
+            digest.update(left)
+            if not left:
+                require(size == info.file_size, f"OHOS package member size differs: {name}")
+                return {"size": size, "sha256": digest.hexdigest()}
+
+
+def compare_ohos_hap_payloads(original, original_entries, nested, nested_entries,
+                              app_pack_info=None):
+    """Require regular payload identity, allowing only root pack.info replacement."""
+    original_pack_info = (ohos_archive_file(original, original_entries, "pack.info")
+                          if "pack.info" in original_entries else None)
+    nested_pack_info = ohos_archive_file(nested, nested_entries, "pack.info")
+    if app_pack_info is not None:
+        require(nested_pack_info == app_pack_info,
+                "OHOS APP root and nested HAP pack.info bytes differ")
+    original_files = {name: entry for name, entry in original_entries.items()
+                      if not entry.is_dir() and name != "pack.info"}
+    nested_files = {name: entry for name, entry in nested_entries.items()
+                    if not entry.is_dir() and name != "pack.info"}
+    require(set(original_files) == set(nested_files),
+            "OHOS nested HAP regular-member paths differ from the frozen original")
+    for name, original_entry in original_files.items():
+        nested_entry = nested_files[name]
+        require(original_entry.file_size == nested_entry.file_size
+                and ohos_member_identity(original, original_entries, name)
+                    == ohos_member_identity(nested, nested_entries, name),
+                "OHOS nested HAP payload differs from the frozen original: " + name)
+    return {"originalPackInfoSha256": hashlib.sha256(original_pack_info).hexdigest()
+            if original_pack_info is not None else None,
+            "nestedPackInfoSha256": hashlib.sha256(nested_pack_info).hexdigest()}
+
+
+def reconcile_ohos_hap(original_path, app_path, canonical_path, root, reports, arch):
+    """Stream the APP's verified nested HAP into a distinct exact-byte output."""
+    root = Path(root)
+    require(not is_link(root), "OHOS checkout root must not be linked")
+    root = root.resolve()
+    original_path, app_path, canonical_path = map(Path, (original_path, app_path, canonical_path))
+    allowed = {"original HAP": root / "build/ohos-packaging-inputs",
+               "canonical HAP": root / "build/ohos-packaging-inputs",
+               "APP": root / "ohos/build/outputs"}
+    for label, path in (("original HAP", original_path), ("APP", app_path),
+                        ("canonical HAP", canonical_path)):
+        require(path.is_absolute() and path.is_relative_to(allowed[label]),
+                f"OHOS {label} path is outside its confined output directory")
+        cursor = path
+        while cursor != root:
+            require(cursor.is_relative_to(root) and not is_link(cursor),
+                    f"OHOS {label} path traverses a link or escapes the checkout")
+            cursor = cursor.parent
+    require(original_path.parent == allowed["original HAP"]
+            and canonical_path.parent == allowed["canonical HAP"],
+            "OHOS original and canonical HAPs must be direct build-input files")
+    require(len({path.resolve() for path in (original_path, app_path, canonical_path)}) == 3,
+            "OHOS original HAP, APP and canonical HAP must be distinct files")
+    sizes = {}
+    for label, path in (("original HAP", original_path), ("APP", app_path)):
+        require(path.is_file() and not is_link(path) and 0 < path.stat().st_size <= MAX_OHOS_PACKAGE_BYTES,
+                f"{label} is missing, linked, empty or over the OHOS package bound")
+        sizes[label] = path.stat().st_size
+    app_sha256 = sha256(app_path)
+    require(not canonical_path.exists() and not is_link(canonical_path),
+            "Refusing to overwrite the canonical OHOS HAP")
+    canonical_path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    canonical_created = False
+    try:
+        with zipfile.ZipFile(app_path) as app:
+            app_entries = ohos_archive_index(app)
+            app_pack_info = ohos_archive_file(app, app_entries, "pack.info")
+            ohos_archive_json(app, app_entries, "pack.info")
+            nested_names = [name for name, entry in app_entries.items()
+                            if not entry.is_dir() and name.lower().endswith(".hap")]
+            require(len(nested_names) == 1 and "/" not in nested_names[0],
+                    "OHOS APP must contain exactly one safe root-level HAP")
+            nested_name = nested_names[0]
+            nested_entry = app_entries[nested_name]
+            require(0 < nested_entry.file_size <= MAX_OHOS_PACKAGE_BYTES,
+                    "OHOS APP nested HAP is empty or exceeds its member bound")
+            require(sizes["original HAP"] + sizes["APP"] + nested_entry.file_size <= MAX_OHOS_PACKAGE_BYTES,
+                    "OHOS original/canonical/APP retained inputs exceed the 4 GiB bound")
+            handle = tempfile.NamedTemporaryFile(prefix=".canonical-hap-", dir=canonical_path.parent, delete=False)
+            temporary = Path(handle.name)
+            digest, size = hashlib.sha256(), 0
+            with handle, app.open(nested_entry) as source:
+                for block in iter(lambda: source.read(1024 * 1024), b""):
+                    size += len(block)
+                    require(size <= MAX_OHOS_PACKAGE_BYTES, "Canonical OHOS HAP exceeds its size bound")
+                    handle.write(block)
+                    digest.update(block)
+                handle.flush()
+                os.fsync(handle.fileno())
+            require(size == nested_entry.file_size and size > 0,
+                    "APP nested HAP changed while streaming the canonical output")
+        require(app_path.stat().st_size == sizes["APP"] and sha256(app_path) == app_sha256,
+                "OHOS APP changed while its nested HAP was streamed")
+        # Verify the temporary's exact nested bytes and the independent original
+        # before promotion. Never reconstruct the HAP container.
+        nested_identity = {"file": nested_name, "size": size, "sha256": digest.hexdigest(),
+                           "appSha256": app_sha256}
+        verified = verify_ohos_pair(temporary, app_path, root, reports, arch,
+                                    original_hap=original_path, nested_identity=nested_identity)
+        os.link(temporary, canonical_path)
+        canonical_created = True
+        temporary.unlink()
+        temporary = None
+        require(canonical_path.stat().st_size == size and sha256(canonical_path) == digest.hexdigest(),
+                "Canonical OHOS HAP changed during exclusive promotion")
+        require(verified["embeddedHap"]["file"] == nested_name
+                and verified["embeddedHap"]["size"] == size
+                and verified["embeddedHap"]["sha256"] == digest.hexdigest(),
+                "APP nested HAP changed during reconciliation")
+        return verified
+    except BaseException:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+        if canonical_created:
+            canonical_path.unlink(missing_ok=True)
+        raise
 
 
 def runtime_manifest(root, platform, arch):
@@ -347,28 +486,94 @@ def package_ios(root, stage, reports, arch):
              "nativeOutputHashes": final_hashes, "installVerified": False})]
 
 
-def ohos_bundle_id(root):
+def ohos_app_identity(root):
     # The checked-in file is strict JSON despite its .json5 suffix. Fail rather
     # than guess if the source contract changes to general JSON5.
     profile = read_json(Path(root) / "ohos/AppScope/app.json5")
-    identity = profile.get("app", {}).get("bundleName")
+    app = profile.get("app", {})
+    require(isinstance(app, dict), "OHOS AppScope application metadata is malformed")
+    identity = app.get("bundleName")
     require(isinstance(identity, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+", identity),
             "OHOS source bundleName is missing or malformed")
-    return identity
+    version = read_version(Path(root) / "pubspec.yaml")
+    version_name, separator, build_number = version.partition("+")
+    version_code = max(1, int(build_number)) if separator else 1
+    return {"bundleName": identity, "versionCode": version_code, "versionName": version_name}
 
 
-def package_ohos(root, stage, reports, arch):
+def ohos_identity_diagnostic(label, expected, observed):
+    details = json.dumps({"expected": expected, "observed": observed}, sort_keys=True)
+    return f"{label}: {details}"
+
+
+def ohos_bundle_id(root):
+    return ohos_app_identity(root)["bundleName"]
+
+
+def ohos_archive_index(bundle):
+    infos = bundle.infolist()
+    require(len(infos) <= MAX_OHOS_ARCHIVE_MEMBERS, "OHOS package member count exceeds its bound")
+    require(sum(info.file_size for info in infos if not info.is_dir()) <= MAX_OHOS_PACKAGE_BYTES,
+            "OHOS package expanded bytes exceed their bound")
+    metadata = len(bundle.comment) + sum(
+        len(info.filename.encode("utf-8")) + len(info.extra) + len(info.comment) + 46 for info in infos)
+    require(metadata <= MAX_OHOS_METADATA_BYTES, "OHOS package metadata exceeds its bound")
+    for info in infos:
+        mode_type = stat.S_IFMT(info.external_attr >> 16)
+        require((mode_type != stat.S_IFDIR or info.is_dir())
+                and (mode_type != stat.S_IFREG or not info.is_dir()),
+                "OHOS archive member type conflicts with its path")
+    return archive_index(bundle)
+
+
+def ohos_archive_file(bundle, entries, name):
+    require(name in entries and not entries[name].is_dir()
+            and entries[name].file_size <= MAX_OHOS_METADATA_BYTES,
+            f"OHOS package metadata is missing or exceeds its bound: {name}")
+    with bundle.open(entries[name]) as stream:
+        payload = stream.read(MAX_OHOS_METADATA_BYTES + 1)
+    require(len(payload) <= MAX_OHOS_METADATA_BYTES and len(payload) == entries[name].file_size,
+            f"OHOS package metadata exceeds its bound or declared size: {name}")
+    return payload
+
+
+def ohos_member_identity(bundle, entries, name):
+    digest, size = hashlib.sha256(), 0
+    with bundle.open(entries[name]) as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            size += len(block)
+            require(size <= MAX_OHOS_PACKAGE_BYTES, "OHOS member expanded bytes exceed their bound")
+            digest.update(block)
+    require(size == entries[name].file_size, "OHOS member expanded size differs from ZIP metadata")
+    return {"size": size, "sha256": digest.hexdigest()}
+
+
+def ohos_archive_json(bundle, entries, name):
+    payload = json.loads(ohos_archive_file(bundle, entries, name))
+    require(isinstance(payload, dict), f"OHOS package metadata must be a JSON object: {name}")
+    return payload
+
+
+def verify_ohos_hap(path, root, reports, arch):
     require(arch == "arm64", "The HAP module excludes x86_64; only arm64 is supported")
-    candidates = sorted((root / "ohos/entry/build/default/outputs/default").glob("*-unsigned.hap"))
-    require(len(candidates) == 1, "Expected exactly one unsigned Flutter HAP")
-    destination = stage / PACKAGE_NAMES[("ohos", arch)][0]
-    shutil.copy2(candidates[0], destination)
-    with zipfile.ZipFile(destination) as bundle:
-        entries = archive_index(bundle)
-        module = json.loads(archive_file(bundle, entries, "module.json"))
-        require(module.get("app", {}).get("bundleName") == ohos_bundle_id(root),
-                "HAP application identifier differs from ohos/AppScope/app.json5")
-        require(module.get("module", {}).get("type") == "entry", "HAP entry module is missing")
+    source_app = ohos_app_identity(root)
+    with zipfile.ZipFile(path) as bundle:
+        entries = ohos_archive_index(bundle)
+        module = ohos_archive_json(bundle, entries, "module.json")
+        app = module.get("app", {})
+        observed = ({key: app.get(key) for key in ("bundleName", "versionCode", "versionName")}
+                    if isinstance(app, dict) else app)
+        expected = {key: source_app[key] for key in ("bundleName", "versionCode", "versionName")}
+        require(isinstance(app, dict) and app.get("bundleName") == source_app["bundleName"]
+                and type(app.get("versionCode")) is int
+                and app.get("versionCode") == source_app["versionCode"]
+                and app.get("versionName") == source_app["versionName"],
+                ohos_identity_diagnostic(
+                    "HAP application identity/version differs from AppScope bundle and pubspec version",
+                    expected, observed))
+        module_info = module.get("module", {})
+        require(isinstance(module_info, dict) and module_info.get("name") == "entry" and module_info.get("type") == "entry",
+                "HAP module name/type must match the entry module")
         observed = {name.split("/")[1] for name in entries if name.startswith("libs/")
                     and not entries[name].is_dir()}
         require(observed == {"arm64-v8a"}, f"Unexpected HAP ABI set: {sorted(observed)}")
@@ -376,12 +581,144 @@ def package_ohos(root, stage, reports, arch):
             archive_file(bundle, entries, "libs/arm64-v8a/" + library)
         final_hashes = verify_runtime_members(bundle, entries, root, "ohos", arch,
                      "resources/rawfile/flutter_assets/", "libs/arm64-v8a/")
-    # HAP signing uses an out-of-ZIP signing block. The build contract supplies
-    # only the -unsigned.hap product; do not infer device readiness from ZIP checks.
-    return [(destination, "hap", {"validation": ["unsigned-build-product", "bundle-id",
-             "arm64-only", "flutter-payload", "ohos-schema1-runtime-and-hashes"],
-             "nativeOutputHashes": final_hashes, "installVerified": False,
-             "signatureVerified": False, "bundleIdentifier": ohos_bundle_id(root)})]
+    return final_hashes
+
+
+def validate_ohos_pack_info(pack_info, module_info, source_app, nested_name):
+    summary = pack_info.get("summary")
+    require(isinstance(summary, dict), "OHOS APP pack.info summary is missing")
+    summary_app = summary.get("app")
+    require(isinstance(summary_app, dict), "OHOS APP pack.info app metadata is missing")
+    version = summary_app.get("version")
+    expected_version = {"code": source_app["versionCode"], "name": source_app["versionName"]}
+    observed_version = ({"code": version.get("code"), "name": version.get("name")}
+                        if isinstance(version, dict) else version)
+    expected_identity = {"bundleName": source_app["bundleName"], "version": expected_version}
+    observed_identity = {"bundleName": summary_app.get("bundleName"), "version": observed_version}
+    require(summary_app.get("bundleName") == source_app["bundleName"]
+            and isinstance(version, dict) and type(version.get("code")) is int
+            and version.get("code") == source_app["versionCode"]
+            and version.get("name") == source_app["versionName"],
+            ohos_identity_diagnostic(
+                "OHOS APP pack.info identity/version differs from AppScope bundle and pubspec version",
+                expected_identity, observed_identity))
+
+    require(isinstance(module_info, dict), "Nested HAP module metadata is missing")
+    module_type, module_name = module_info.get("type"), module_info.get("name")
+    modules = summary.get("modules")
+    require(module_type == "entry" and module_name == "entry" and isinstance(modules, list) and len(modules) == 1,
+            "OHOS APP pack.info modules must identify the single HAP entry module")
+    distro = modules[0].get("distro") if isinstance(modules[0], dict) else None
+    require(isinstance(distro, dict) and distro.get("moduleType") == module_type
+            and distro.get("moduleName") == module_name,
+            "OHOS APP pack.info module distro differs from the nested HAP")
+
+    require(PurePosixPath(nested_name).name == nested_name and nested_name.endswith(".hap"),
+            "OHOS APP nested HAP filename must be a root-level HAP basename")
+    package_name = nested_name[:-len(".hap")]
+    if package_name.endswith("-unsigned"):
+        package_name = package_name[:-len("-unsigned")]
+    packages = pack_info.get("packages")
+    require(package_name and isinstance(packages, list) and len(packages) == 1
+            and isinstance(packages[0], dict) and packages[0].get("name") == package_name
+            and packages[0].get("moduleType") == module_type,
+            "OHOS APP pack.info package name/type differs from its nested HAP filename and module")
+    return {"source": "APP!/pack.info", "schema": "openharmony-pack-info-summary-v1",
+            "schemaSource": "openharmony/developtools_packing_tool@b2aa3f6abcdb0f2d3a63f5220019465e412fe22a",
+            "schemaFile": "packing_tool/frameworks/test/unittest/app_packager_test/app_packager_file/pack.info",
+            "nestedHapFilename": nested_name,
+            "hapModule": {"name": module_name, "type": module_type},
+            "summary": {"app": {"bundleName": summary_app["bundleName"], "version": version},
+                        "modules": [{"distro": {"moduleType": distro["moduleType"],
+                                                   "moduleName": distro["moduleName"]}}]},
+            "packages": [{"name": packages[0]["name"], "moduleType": packages[0]["moduleType"]}]}
+
+
+def verify_ohos_pair(hap_path, app_path, root, reports, arch, *, original_hap=None, nested_identity=None):
+    hap_hashes = verify_ohos_hap(hap_path, root, reports, arch)
+    hap_size, hap_sha256 = Path(hap_path).stat().st_size, sha256(hap_path)
+    app_path = Path(app_path)
+    app_sha256 = sha256(app_path)
+    source_app = ohos_app_identity(root)
+    with zipfile.ZipFile(hap_path) as hap_bundle:
+        hap_entries = ohos_archive_index(hap_bundle)
+        hap_module = ohos_archive_json(hap_bundle, hap_entries, "module.json").get("module", {})
+    with zipfile.ZipFile(app_path) as bundle:
+        entries = ohos_archive_index(bundle)
+        pack_info = ohos_archive_json(bundle, entries, "pack.info")
+        pack_info_bytes = ohos_archive_file(bundle, entries, "pack.info")
+        nested_names = [name for name, entry in entries.items()
+                        if name.lower().endswith(".hap") and not entry.is_dir()]
+        require(len(nested_names) == 1, "OHOS APP must contain exactly one nested HAP")
+        nested_name = nested_names[0]
+        pack_info_evidence = validate_ohos_pack_info(pack_info, hap_module, source_app, nested_name)
+        nested_entry = entries[nested_name]
+        require(nested_entry.file_size == hap_size,
+                "OHOS APP nested HAP size differs from the separately recorded HAP")
+        if nested_identity is None:
+            nested_identity = ohos_member_identity_matches_file(bundle, entries, nested_name, hap_path)
+            nested_identity = {"file": nested_name, **nested_identity, "appSha256": app_sha256}
+        else:
+            require(nested_identity.get("file") == nested_name
+                    and nested_identity.get("size") == nested_entry.file_size == hap_size
+                    and nested_identity.get("sha256") == hap_sha256
+                    and nested_identity.get("appSha256") == app_sha256,
+                    "Streamed OHOS nested HAP identity differs from the APP/HAP pair")
+    require(sha256(app_path) == app_sha256,
+            "OHOS APP changed while its nested HAP was verified")
+    original_evidence = None
+    if original_hap is not None:
+        with zipfile.ZipFile(hap_path) as nested_bundle, zipfile.ZipFile(original_hap) as original_bundle:
+            nested_entries = ohos_archive_index(nested_bundle)
+            original_entries = ohos_archive_index(original_bundle)
+            original_evidence = compare_ohos_hap_payloads(
+                original_bundle, original_entries, nested_bundle, nested_entries, pack_info_bytes)
+        verify_ohos_hap(original_hap, root, reports, arch)
+    evidence = {"file": nested_name, "size": hap_size, "sha256": nested_identity["sha256"],
+                "appSha256": app_sha256}
+    if original_evidence is not None:
+        evidence["originalPayload"] = original_evidence
+    return {"nativeOutputHashes": hap_hashes, "packInfoSchemaEvidence": pack_info_evidence,
+            "embeddedHap": evidence, "sourceApp": source_app}
+
+
+def package_ohos(root, stage, reports, arch):
+    require(arch == "arm64", "The HAP module excludes x86_64; only arm64 is supported")
+    import app_build
+    reports = Path(reports)
+    manifest = read_json(reports.parent / "manifest.json")
+    products = app_build.verified_ohos_products(root, reports, manifest)
+    product_record = manifest["ohosBuildProducts"]
+    product_rows = product_record["products"]
+    hap_destination = stage / PACKAGE_NAMES[("ohos", arch)][0]
+    app_destination = stage / PACKAGE_NAMES[("ohos", arch)][1]
+    for kind, destination in (("hap", hap_destination), ("app", app_destination)):
+        shutil.copy2(products[kind], destination)
+        app_build.verify_file(destination, product_rows[kind])
+    verified = verify_ohos_pair(hap_destination, app_destination, root, reports, arch,
+                                original_hap=products["originalHap"])
+    hap_hashes = verified["nativeOutputHashes"]
+    hap_size, hap_sha256 = hap_destination.stat().st_size, sha256(hap_destination)
+    app_size, app_sha256 = app_destination.stat().st_size, sha256(app_destination)
+    source_app = verified["sourceApp"]
+    bundle_id = source_app["bundleName"]
+    identity = {key: product_record[key] for key in
+                ("source", "sourceCommit", "coreCommit", "flutterCommit", "ohosSdk", "nativeRuntime")}
+    common = {"validation": ["unsigned-build-product", "bundle-id", "arm64-only",
+              "flutter-payload", "ohos-schema1-runtime-and-hashes"],
+              "installVerified": False, "signatureVerified": False,
+              "bundleIdentifier": bundle_id, "ohosBuildIdentity": identity,
+              "originalHap": product_record["originalHap"]}
+    hap_row = {**common, "nativeOutputHashes": hap_hashes,
+               "sourceProductSize": hap_size, "sourceProductSha256": hap_sha256}
+    app_row = {**common, "validation": ["unsigned-build-product", "pack-info-app-version",
+               "entry-module-name-and-type", "nested-filename-package-name",
+               "nested-hap-byte-identity", "nested-runtime-hashes"],
+               "sourceProductSize": app_size, "sourceProductSha256": app_sha256,
+               "packInfoSchemaEvidence": verified["packInfoSchemaEvidence"],
+               "embeddedHap": verified["embeddedHap"],
+               "embeddedNativeOutputHashes": hap_hashes}
+    return [(hap_destination, "hap", hap_row), (app_destination, "app", app_row)]
 
 
 def desktop_bundle(root, platform, arch):
@@ -571,7 +908,7 @@ def signing_note(platform):
     details = {
         "android": "APKs use the Android debug key for testing. They are not store releases. " + ARMV7_BLOCKER,
         "ios": "Unsigned IPA. Signing identity and a matching provisioning profile are required before device installation.",
-        "ohos": "Unsigned HAP build product. Matching certificate, profile and signing key are required before device installation. ZIP verification is not signature verification.",
+        "ohos": "Unsigned HAP and APP build products. Matching certificate, profile and signing key are required before device installation. ZIP verification is not signature verification.",
         "linux": "Unsigned Debian package. Desktop Rust execution requires cargo and rustc on PATH.",
         "windows": "Unsigned Windows setup executable. Desktop Rust execution requires cargo and rustc on PATH.",
         "macos": "Ad hoc-signed application; not notarized. Desktop Rust execution requires cargo and rustc on PATH.",

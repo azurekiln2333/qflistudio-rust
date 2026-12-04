@@ -4,6 +4,8 @@
 import argparse
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
+import copy
+import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -17,6 +19,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
+import zlib
 
 from ci_support import (
     APP_ID, APP_NAME, CORE_DIRECTORY, CORE_REPOSITORY, PACKAGE_NAMES, ROOT, SIGNING,
@@ -945,6 +949,226 @@ def setup_flutter(args, manifest):
     manifest["flutter"]["toolingOverridesApplied"] = False
 
 
+def ohos_product_paths(root):
+    root = Path(root).absolute()
+    cursor = root
+    while cursor != cursor.parent:
+        require(not cursor.is_symlink() and not getattr(cursor, "is_junction", lambda: False)(),
+                "OHOS checkout path traverses a link")
+        cursor = cursor.parent
+    root = root.resolve()
+    hap_directory = root / "ohos/entry/build/default/outputs/default"
+    hap_candidates = sorted(hap_directory.glob("*-unsigned.hap"))
+    app_directory = root / "ohos/build/outputs"
+    app_candidates = sorted(app_directory.rglob("*-unsigned.app")) if app_directory.is_dir() else []
+    require(len(hap_candidates) == 1 and hap_candidates[0].is_file() and not hap_candidates[0].is_symlink(),
+            "Expected exactly one regular unsigned OHOS HAP")
+    require(len(app_candidates) == 1 and app_candidates[0].is_file() and not app_candidates[0].is_symlink(),
+            "Expected exactly one regular unsigned OHOS APP from assembleApp")
+    app_path = app_candidates[0]
+    require(app_path.is_relative_to(app_directory), "OHOS APP path is outside its output directory")
+    cursor = app_path
+    while cursor != root:
+        require(not cursor.is_symlink() and not getattr(cursor, "is_junction", lambda: False)(),
+                "OHOS APP build product traverses a link")
+        cursor = cursor.parent
+    return {"hap": hap_candidates[0], "app": app_path}
+
+
+def verified_ohos_product_path(root, raw_path, label):
+    root = Path(root).resolve()
+    relative = safe_relative(raw_path)
+    path = root.joinpath(*relative.parts)
+    allowed = root / "build/ohos-packaging-inputs"
+    require(path.is_relative_to(allowed) and path.parent == allowed,
+            f"OHOS {label} path is outside the confined build-input directory")
+    cursor = path
+    while cursor != root:
+        require(not cursor.is_symlink() and not getattr(cursor, "is_junction", lambda: False)(),
+                f"OHOS {label} path traverses a link")
+        cursor = cursor.parent
+    return path
+
+
+def ohos_build_identity(manifest):
+    return copy.deepcopy({"source": manifest.get("source"), "sourceCommit": manifest.get("source", {}).get("commit"),
+                          "coreCommit": manifest.get("core", {}).get("commit"),
+                          "flutterCommit": manifest.get("flutter", {}).get("commit"),
+                          "ohosSdk": manifest.get("ohosSdk"), "nativeRuntime": manifest.get("nativeRuntime")})
+
+
+def verify_ohos_product_record(root, record, manifest):
+    """Recheck independent original evidence and immutable build/run identities."""
+    root = Path(root)
+    require(isinstance(record, dict) and record.get("schemaVersion") == 2,
+            "OHOS build product record schema is invalid")
+    source = manifest.get("source", {})
+    runtime_source_context(source.get("repository"), source)
+    require(all(record.get(key) == value for key, value in ohos_build_identity(manifest).items()),
+            "OHOS build product source/core/SDK/native-runtime input identity differs")
+    require(re.fullmatch(r"[0-9a-f]{40}", str(manifest.get("core", {}).get("commit", "")))
+            and manifest.get("flutter", {}).get("commit") == FLUTTER_COMMIT,
+            "OHOS build product core or Flutter commit differs")
+    sdk, runtime = manifest.get("ohosSdk"), manifest.get("nativeRuntime")
+    require(isinstance(sdk, dict) and sdk.get("release") == OHOS_SDK_RELEASE
+            and sdk.get("sha256") == OHOS_SDK_SHA256
+            and sdk.get("provenance") == "third_party_repackaged_mirror", "OHOS build product SDK identity differs")
+    require(isinstance(runtime, dict) and runtime.get("status") == "verified_and_installed"
+            and re.fullmatch(r"[1-9][0-9]*", str(runtime.get("runId", "")))
+            and re.fullmatch(r"[1-9][0-9]*", str(runtime.get("runAttempt", "")))
+            and runtime.get("inputCompatibility", {}).get("method") == "exact_git_objects"
+            and runtime.get("inputCompatibility", {}).get("objects")
+                == {key: git_value(root, "rev-parse", f"HEAD:{key}") for key in RUNTIME_INPUTS},
+            "OHOS build product native-runtime input identity differs")
+    import package_installer
+    require(record.get("bundleIdentifier") == package_installer.ohos_bundle_id(root),
+            "OHOS build product bundle identifier differs")
+    original = manifest.get("ohosOriginalHap")
+    require(isinstance(original, dict) and record.get("originalHap") == original
+            and original.get("buildIdentity") == ohos_build_identity(manifest),
+            "OHOS original HAP differs from its independent pre-assembly build identity")
+    products = record.get("products")
+    require(isinstance(products, dict) and set(products) == {"hap", "app"},
+            "OHOS build product set must contain exactly one canonical HAP and one APP")
+    paths, total = {}, 0
+    for kind, row in (("originalHap", original), *products.items()):
+        require(isinstance(row, dict), "Malformed OHOS product record")
+        if kind == "app":
+            relative = safe_relative(row.get("path"))
+            path = root.joinpath(*relative.parts)
+            require(path.is_relative_to(root / "ohos/build/outputs") and path.name.endswith("-unsigned.app"),
+                    "OHOS APP path or unsigned filename differs")
+            cursor = path
+            while cursor != root:
+                require(not cursor.is_symlink() and not getattr(cursor, "is_junction", lambda: False)(),
+                        "OHOS APP build product traverses a link")
+                cursor = cursor.parent
+        else:
+            path = verified_ohos_product_path(root, row.get("path"), kind)
+            expected = "original-unsigned.hap" if kind == "originalHap" else "canonical-unsigned.hap"
+            require(path.name == expected, "OHOS original/canonical HAP path differs")
+        require(path.name == row.get("file") and path.is_file() and type(row.get("size")) is int
+                and 0 < row["size"] <= MAX_INTERMEDIATE_BYTES
+                and re.fullmatch(r"[0-9a-f]{64}", str(row.get("sha256", "")))
+                and path.stat().st_size == row["size"] and sha256(path) == row["sha256"],
+                f"OHOS {kind} bytes differ from the build product record")
+        paths[kind] = path
+        total += row["size"]
+    require(len(set(paths.values())) == 3 and total <= MAX_INTERMEDIATE_BYTES,
+            "OHOS original/canonical/APP products exceed the retained input byte bound")
+    verified = package_installer.verify_ohos_pair(
+        paths["hap"], paths["app"], root, None, "arm64", original_hap=paths["originalHap"])
+    require(record.get("sourceApp") == verified["sourceApp"]
+            and record.get("embeddedHap") == verified["embeddedHap"],
+            "OHOS build record nested HAP or source application identity differs")
+    return paths
+
+
+def freeze_ohos_original_hap(args, manifest):
+    """Copy Flutter's HAP to an exclusive independent file before assembleApp."""
+    require(args.platform == "ohos" and args.arch == "arm64", "Original HAP freeze requires OHOS arm64")
+    candidates = sorted((ROOT / "ohos/entry/build/default/outputs/default").glob("*-unsigned.hap"))
+    require(len(candidates) == 1 and candidates[0].is_file() and not candidates[0].is_symlink(),
+            "Expected exactly one regular unsigned OHOS HAP to freeze")
+    source = candidates[0]
+    cursor = source
+    while cursor != ROOT:
+        require(not cursor.is_symlink() and not getattr(cursor, "is_junction", lambda: False)(),
+                "Original OHOS HAP traverses a link")
+        cursor = cursor.parent
+    source_tuple = dict(manifest.get("source", {}))
+    runtime_source_context(source_tuple.get("repository"), source_tuple)
+    directory = ROOT / "build/ohos-packaging-inputs"
+    require(not directory.exists() and not directory.is_symlink(),
+            "Refusing to reuse OHOS build-input evidence")
+    directory.mkdir(parents=True)
+    destination = directory / "original-unsigned.hap"
+    try:
+        require(0 < source.stat().st_size <= MAX_INTERMEDIATE_BYTES,
+                "Flutter-produced OHOS HAP is empty or exceeds its bound")
+        digest = hashlib.sha256()
+        size = 0
+        with source.open("rb") as incoming, destination.open("xb") as frozen:
+            for block in iter(lambda: incoming.read(1024 * 1024), b""):
+                size += len(block)
+                require(size <= MAX_INTERMEDIATE_BYTES, "Frozen original OHOS HAP exceeds its bound")
+                frozen.write(block)
+                digest.update(block)
+            frozen.flush()
+            os.fsync(frozen.fileno())
+        require(size == source.stat().st_size and size > 0 and sha256(source) == digest.hexdigest()
+                and sha256(destination) == digest.hexdigest(),
+                "Flutter-produced OHOS HAP changed while it was frozen")
+        original = {"path": destination.relative_to(ROOT).as_posix(), "file": destination.name,
+                    "size": size, "sha256": digest.hexdigest(), "buildIdentity": ohos_build_identity(manifest)}
+        manifest["ohosOriginalHap"] = original
+        return original
+    except BaseException:
+        shutil.rmtree(directory)
+        raise
+
+
+def record_ohos_products(args, manifest):
+    import package_installer
+    source = manifest.get("source", {})
+    runtime_source_context(source.get("repository"), source)
+    original = manifest.get("ohosOriginalHap")
+    require(isinstance(original, dict) and original.get("buildIdentity") == ohos_build_identity(manifest),
+            "Frozen original OHOS HAP lacks its independent build identity")
+    original_path = verified_ohos_product_path(ROOT, original.get("path"), "original HAP")
+    verify_file(original_path, original)
+    app_path = ohos_product_paths(ROOT)["app"]
+    canonical_path = original_path.with_name("canonical-unsigned.hap")
+    app_identity = {"size": app_path.stat().st_size, "sha256": sha256(app_path)}
+    verified = package_installer.reconcile_ohos_hap(
+        original_path, app_path, canonical_path, ROOT, args.output / "reports", "arm64")
+    try:
+        verify_file(app_path, app_identity)
+        products = {}
+        for kind, path in (("hap", canonical_path), ("app", app_path)):
+            products[kind] = {"path": path.relative_to(ROOT).as_posix(), "file": path.name,
+                              "size": path.stat().st_size, "sha256": sha256(path)}
+        record = {"schemaVersion": 2, **ohos_build_identity(manifest),
+                  "bundleIdentifier": application_id("ohos"), "sourceApp": verified["sourceApp"],
+                  "originalHap": copy.deepcopy(original), "embeddedHap": verified["embeddedHap"],
+                  "products": products}
+        verify_ohos_product_record(ROOT, record, manifest)
+        write_json(args.output / "reports/ohos-build-products.json", record)
+        manifest["ohosBuildProducts"] = record
+    except BaseException:
+        canonical_path.unlink(missing_ok=True)
+        raise
+
+
+def verified_ohos_products(root, reports, manifest):
+    path = Path(reports) / "ohos-build-products.json"
+    require(path.is_file() and not path.is_symlink() and 0 < path.stat().st_size <= 1024**2,
+            "OHOS build product report is missing, linked or exceeds its metadata bound")
+    record = read_json(path)
+    require(record == manifest.get("ohosBuildProducts"), "OHOS build product report differs from the build manifest")
+    return verify_ohos_product_record(root, record, manifest)
+
+
+def ohos_assemble_app_command(args):
+    require(args.platform == "ohos" and args.arch == "arm64", "OHOS assembleApp supports arm64 only")
+    sdk_home = os.environ.get("HOS_SDK_HOME")
+    tools = args.work_root / "harmonyos-sdk/command-line-tools"
+    require(sdk_home and Path(sdk_home).is_absolute() and Path(sdk_home) == tools / "sdk"
+            and tools.resolve() == tools, "Pinned OHOS SDK setup must precede assembleApp")
+    hvigor = tools / "bin" / ("hvigorw.bat" if os.name == "nt" else "hvigorw")
+    require(hvigor.is_file() and not hvigor.is_symlink(), "Pinned OHOS SDK Hvigor wrapper is missing")
+    for name in ("hvigorw", "hvigorw.bat"):
+        local_wrapper = ROOT / "ohos" / name
+        require(not local_wrapper.exists() and not local_wrapper.is_symlink(),
+                "Project Hvigor wrapper would override the pinned OHOS SDK")
+    # The pinned Flutter SDK forwards the complete BuildInfo to assembleApp,
+    # including tree-shaken icons, exact target ABIs and automatic Dart defines.
+    # Calling Hvigor directly without those properties rebuilds different assets.
+    command = release_command(args, {})
+    command[2] = "app"
+    return command
+
+
 @contextmanager
 def unsigned_ohos_profile():
     """Temporarily disable Hvigor signing in the disposable hosted checkout."""
@@ -1031,6 +1255,12 @@ def build_release(args, manifest):
     if TARGETS[args.platform, args.arch]:
         require((manifest.get("nativeRuntime") or {}).get("status") == "verified_and_installed", "Missing verified native runtime")
     env = environment()
+    if args.platform == "ohos":
+        ohos_assemble_app_command(args)
+        # Flutter falls back to PATH when the project has no Hvigor wrapper.
+        # Use the same pinned wrapper for both HAP and APP assembly.
+        hvigor_bin = args.work_root / "harmonyos-sdk/command-line-tools/bin"
+        env["PATH"] = str(hvigor_bin) + os.pathsep + env.get("PATH", "")
     reports = args.output / "reports"
     run([flutter(args), "pub", "get"], reports / "pub-get.log", env=env, timeout=1200)
     shutil.copy2(ROOT / "pubspec.lock", reports / "resolved-pubspec.lock")
@@ -1040,6 +1270,10 @@ def build_release(args, manifest):
     package_config_sha256_before_build = sha256(config_path)
     resolved_lock_sha256 = sha256(ROOT / "pubspec.lock")
     run(release_command(args, env), reports / "flutter-build.log", env=env, timeout=5400)
+    if args.platform == "ohos":
+        freeze_ohos_original_hap(args, manifest)
+        run(ohos_assemble_app_command(args), reports / "ohos-assemble-app.log",
+            cwd=ROOT, env=env, timeout=5400)
     final_lock_sha256 = sha256(ROOT / "pubspec.lock")
     require(final_lock_sha256 == resolved_lock_sha256,
             "Flutter build changed pubspec.lock after dependency verification")
@@ -1052,12 +1286,14 @@ def build_release(args, manifest):
                                                "lockfileSha256BeforeBuild": resolved_lock_sha256,
                                                "lockfileSha256": final_lock_sha256})
     manifest["core"]["compatibility"] = "this_platform_release_build_only"
+    if args.platform == "ohos":
+        record_ohos_products(args, manifest)
     # Keep bounded evidence of available intermediates, never a compiler/cache tree.
     roots = [ROOT / "build" / args.platform]
     if args.platform == "android":
         roots = [ROOT / "build/app/outputs"]
     elif args.platform == "ohos":
-        roots = [ROOT / "ohos/entry/build/default/outputs"]
+        roots = [ROOT / "ohos/entry/build/default/outputs", ROOT / "ohos/build/outputs"]
     entries = []
     for root in roots:
         for path in sorted(root.rglob("*")):
@@ -1068,10 +1304,10 @@ def build_release(args, manifest):
     retain_intermediates(args, manifest)
 
 
-def packaging_inputs(args):
+def packaging_inputs(args, manifest):
     """Retain only the exact Flutter outputs consumed by installer assembly.
 
-    Mobile: split release APKs, unsigned HAP or Runner.app. Desktop: the single
+    Mobile: split release APKs, unsigned HAP and APP or Runner.app. Desktop: the single
     release bundle/app. Never retain .dart_tool, SDKs, Gradle/Hvigor/CMake caches,
     native compiler build roots or a second copy of the whole build tree.
     """
@@ -1079,8 +1315,7 @@ def packaging_inputs(args):
         paths = [ROOT / "build/app/outputs/flutter-apk" / f"app-{abi}-release.apk"
                  for abi in ("arm64-v8a", "x86_64")]
     elif args.platform == "ohos":
-        paths = list((ROOT / "ohos/entry/build/default/outputs/default").glob("*-unsigned.hap"))
-        require(len(paths) == 1, "Expected one unsigned Flutter HAP intermediate")
+        paths = list(verified_ohos_products(ROOT, args.output / "reports", manifest).values())
     elif args.platform == "ios":
         paths = [ROOT / "build/ios/iphoneos/Runner.app"]
     elif args.platform == "linux":
@@ -1149,8 +1384,16 @@ def retain_intermediates(args, manifest):
     intermediate.mkdir(parents=True)
     reports = args.output / "reports"
     try:
-        inputs = packaging_inputs(args)
+        inputs = packaging_inputs(args, manifest)
         selection = archive_packaging_inputs(inputs, intermediate / "flutter-packaging-inputs.tar.gz")
+        if args.platform == "ohos":
+            products = manifest["ohosBuildProducts"]["products"]
+            originals = manifest["ohosBuildProducts"]["originalHap"]
+            archived = {row["path"]: row for row in selection["files"] if row.get("kind") == "file"}
+            for product in (*products.values(), originals):
+                row = archived.get(product["path"])
+                require(row and row.get("size") == product["size"] and row.get("sha256") == product["sha256"],
+                        "Archived OHOS product differs from its build-recorded size/hash")
         selection.update(selection="exact_flutter_outputs_consumed_by_installer_assembly",
                          maxUncompressedBytes=MAX_INTERMEDIATE_BYTES, maxMembers=MAX_INTERMEDIATE_FILES,
                          artifactKind="unverified_packaging_inputs_not_installers", retentionDays=1)
@@ -1159,6 +1402,7 @@ def retain_intermediates(args, manifest):
             shutil.copy2(reports / name, intermediate / name)
         write_json(intermediate / "provenance.json", {"source": manifest["source"], "core": manifest["core"],
                    "flutter": manifest["flutter"], "nativeRuntime": manifest["nativeRuntime"],
+                   "ohosSdk": manifest.get("ohosSdk"), "ohosBuildProducts": manifest.get("ohosBuildProducts"),
                    "actualFlutterOutputBytesRetained": True, "retentionDays": 1})
         write_checksums(intermediate)
         manifest["intermediates"] = {"status": "retained", "retentionDays": 1,
@@ -1192,12 +1436,13 @@ def validate_packages(args):
     actual = {path.name for path in (args.output / "packages").iterdir()}
     require(actual == set(PACKAGE_NAMES[args.platform, args.arch]), "Unexpected installer output")
     total = 0
-    formats = {"android": "apk", "ios": "ipa", "ohos": "hap", "linux": "deb", "windows": "exe", "macos": "dmg"}
+    formats = {name: Path(name).suffix.lstrip(".") for name in PACKAGE_NAMES[args.platform, args.arch]}
+    manifest = read_json(args.output / "manifest.json") if args.platform == "ohos" else None
     for row in packages:
         name = safe_relative(row["file"])
         require(len(name.parts) == 1 and row.get("validation") and isinstance(row.get("installVerified"), bool)
                 and row.get("signing") == SIGNING[args.platform] and row.get("deviceReady") is False
-                and row.get("format") == formats[args.platform],
+                and row.get("format") == formats[row["file"]],
                 "Installer report lacks verification/signing evidence")
         path = args.output / "packages" / name
         verify_file(path, row)
@@ -1207,7 +1452,40 @@ def validate_packages(args):
                 "OHOS package report bundle identifier differs")
         total += path.stat().st_size
     require(total <= MAX_PACKAGE_BYTES, "Installer packages exceed upload bound")
+    if args.platform == "ohos":
+        validate_ohos_packages(args, packages, manifest, root=ROOT)
     return packages
+
+
+def validate_ohos_packages(args, packages, manifest, root=ROOT):
+    import package_installer
+    root = Path(root)
+    build_record = manifest.get("ohosBuildProducts")
+    build_paths = verified_ohos_products(root, args.output / "reports", manifest)
+    products = build_record["products"]
+    rows = {row["format"]: row for row in packages}
+    require(set(rows) == {"hap", "app"}, "OHOS finalization requires both HAP and APP package rows")
+    paths = {kind: args.output / "packages" / rows[kind]["file"] for kind in ("hap", "app")}
+    identity = {key: build_record[key] for key in
+                ("source", "sourceCommit", "coreCommit", "flutterCommit", "ohosSdk", "nativeRuntime")}
+    for kind in ("hap", "app"):
+        row = rows[kind]
+        source = products[kind]
+        require(row.get("signatureVerified") is False
+                and row.get("sourceProductSize") == source.get("size")
+                and row.get("sourceProductSha256") == source.get("sha256")
+                and row.get("ohosBuildIdentity") == identity
+                and row.get("originalHap") == build_record["originalHap"],
+                f"OHOS {kind.upper()} report differs from its source build identity")
+        verify_file(paths[kind], source)
+    verified = package_installer.verify_ohos_pair(
+        paths["hap"], paths["app"], root, args.output / "reports", args.arch,
+        original_hap=build_paths["originalHap"])
+    require(rows["hap"].get("nativeOutputHashes") == verified["nativeOutputHashes"]
+            and rows["app"].get("packInfoSchemaEvidence") == verified["packInfoSchemaEvidence"]
+            and rows["app"].get("embeddedHap") == verified["embeddedHap"]
+            and rows["app"].get("embeddedNativeOutputHashes") == verified["nativeOutputHashes"],
+            "OHOS final HAP/APP metadata or nested bytes differ from package verification")
 
 
 def finalize(args, manifest):
@@ -1251,7 +1529,8 @@ def finalize(args, manifest):
         require(len(metadata) <= 2000 and sum(path.stat().st_size for path in metadata) <= MAX_REPORT_BYTES,
                 "Reports/licenses exceed bounded upload policy")
         manifest["status"] = "success"
-    except (OSError, ValueError, KeyError, RuntimeError) as error:
+    except (OSError, ValueError, KeyError, RuntimeError, EOFError,
+            zipfile.BadZipFile, zlib.error) as error:
         invalidate_packages(error)
         failure = error
     manifest["stage"] = "finalize"
@@ -1328,7 +1607,8 @@ def main():
         if args.stage != "init":
             stages[args.stage](args, manifest)
         manifest["completedStages"].append(args.stage)
-    except (OSError, ValueError, KeyError, RuntimeError, subprocess.CalledProcessError, tarfile.TarError) as error:
+    except (OSError, ValueError, KeyError, RuntimeError, subprocess.CalledProcessError,
+            tarfile.TarError, EOFError, zipfile.BadZipFile, zlib.error) as error:
         manifest["status"] = "failed"
         manifest["error"] = redact(str(error))
         report_failure(args.output, args.stage, manifest["error"])

@@ -87,8 +87,10 @@ under `-GuestSysroot`. Linux uses local paths and native LLVM executables.
   selected manifest's asset files, ABI headers, and original build records.
 - Runtime packages and diagnostics expire after 14 days. Intermediate guest
   artifacts expire after one day. Never mark failure diagnostics as a runtime.
-- Publish only through the orchestra push gate. Verify that the selected
-  source origin has GitHub-only fetch and push endpoints before submission.
+- Publish product code/workflow changes through a branch and PR under the
+  user's current rollout authorization. Require all PR workflows success
+  before merge and all final main workflows success. Keep origin fetch/push
+  GitHub-only. The earlier orchestra gate belongs to the completed migration.
 
 ## 4. Validation and error matrix
 
