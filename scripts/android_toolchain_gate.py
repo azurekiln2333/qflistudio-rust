@@ -18,7 +18,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tool/ci"))
 sys.path.insert(0, str(ROOT / "scripts"))
-from ci_support import LOG_LIMIT, redact, require_hosted_runner, run, write_json
+from ci_support import LOG_LIMIT, redact, require_hosted_runner, run as _run, write_json
 from build_rustc_host import executable
 from miri_build_support import ensure_disjoint_build_root
 from package_miri_runtime import is_system_library
@@ -54,6 +54,22 @@ FLAGS_SCRIPT = (
     "verify_ndk_flags(Path(sys.argv[1]), Path(sys.argv[2]))\n"
     "print('Both target header assertion compilations completed', flush=True)\n"
 )
+
+
+def run(command, log, *, cwd=ROOT, env=None, timeout=3600):
+    """Keep shared redaction/status, but serialize gate logs as UTF-8/LF bytes."""
+    require_hosted_runner()
+    log = Path(log)
+    try:
+        return _run(command, log, cwd=cwd, env=env, timeout=timeout)
+    finally:
+        if log.is_file():
+            # The shared text writer can expand every LF to CRLF on Windows.
+            # Only read headroom doubles; the accepted byte ceiling is unchanged.
+            payload = read_bytes(log, 2 * (LOG_LIMIT + 65536)).replace(b"\r\n", b"\n")
+            require(len(payload) <= LOG_LIMIT + 65536,
+                    "Android gate diagnostic exceeds its byte bound")
+            log.write_bytes(payload)
 
 
 def identity(path, maximum=MAX_PROBE_BYTES):

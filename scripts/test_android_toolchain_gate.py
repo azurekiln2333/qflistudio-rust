@@ -657,6 +657,20 @@ class PathAndInputBoundaryTests(HostedFixtureCase):
 
 
 class BoundedDiagnosticsTests(HostedFixtureCase):
+    def logger_patches(self):
+        stack = ExitStack()
+        stack.enter_context(mock.patch.dict(gate._run.__globals__, {
+            "print_untrusted": mock.Mock(), "annotate": mock.Mock(),
+            "annotate_command_failure": mock.Mock(),
+        }))
+        write_text = Path.write_text
+        def windows_write(path, text, **kwargs):
+            kwargs["newline"] = "\r\n"
+            return write_text(path, text, **kwargs)
+        # Exercise Windows final serialization on every hosted helper OS.
+        stack.enter_context(mock.patch.object(Path, "write_text", windows_write))
+        return stack
+
     def test_real_logger_redacts_and_bounds_mocked_compiler_output(self):
         # Use the actual existing logger with a mocked command, not a mock of
         # the logger. No local/target process runs in this test on hosted CI.
@@ -667,29 +681,84 @@ class BoundedDiagnosticsTests(HostedFixtureCase):
                 kwargs["stdout"].write(("ordinary compiler diagnostic\n" * 100000)
                                        + "token=" + token + "\n")
                 return subprocess.CompletedProcess(arguments, 0)
-            with mock.patch.object(subprocess, "run", side_effect=output):
-                with mock.patch.dict(gate.run.__globals__, {"print_untrusted": mock.Mock()}):
-                    text = gate.run(["fixture-clang"], log, cwd=Path(temporary), timeout=60)
+            with mock.patch.object(subprocess, "run", side_effect=output), self.logger_patches():
+                text = gate.run(["fixture-clang"], log, cwd=Path(temporary), timeout=60)
             self.assertLessEqual(len(text.encode("utf-8")), gate.LOG_LIMIT)
             self.assertLessEqual(log.stat().st_size, gate.LOG_LIMIT + 65536)
-            self.assertNotIn(token, log.read_text(encoding="utf-8"))
+            payload = log.read_bytes()
+            self.assertEqual(payload, ("Command: ['fixture-clang']\n\n" + text).encode("utf-8"))
+            self.assertNotIn(b"\r", payload)
+            self.assertNotIn(token.encode("utf-8"), payload)
             self.assertIn("redacted", text)
+            self.assertEqual(gate.identity(log, gate.LOG_LIMIT + 65536), {
+                "size": len(payload), "sha256": hashlib.sha256(payload).hexdigest(),
+            })
 
     def test_real_logger_preserves_timeout_and_nonzero_status_with_redacted_log(self):
         for mode in ("timeout", "nonzero"):
             with self.subTest(mode=mode), self.temporary() as temporary:
                 log = Path(temporary) / "failed.log"
+                token = "ghp_" + "X" * 36
                 def output(arguments, **kwargs):
-                    kwargs["stdout"].write("actual fixture compiler diagnostic\n")
+                    kwargs["stdout"].write(("ordinary compiler diagnostic\n" * 100000)
+                                           + "actual fixture compiler diagnostic\n"
+                                           + "token=" + token + "\n")
                     if mode == "timeout":
                         raise subprocess.TimeoutExpired(arguments, 60)
                     return subprocess.CompletedProcess(arguments, 7)
-                globals_ = {"print_untrusted": mock.Mock(), "annotate": mock.Mock(),
-                            "annotate_command_failure": mock.Mock()}
-                with mock.patch.object(subprocess, "run", side_effect=output):
-                    with mock.patch.dict(gate.run.__globals__, globals_), self.assertRaisesRegex(RuntimeError, "timed out|failed"):
+                with mock.patch.object(subprocess, "run", side_effect=output), self.logger_patches():
+                    with self.assertRaisesRegex(RuntimeError, "timed out|failed") as failure:
                         gate.run(["fixture-clang"], log, cwd=Path(temporary), timeout=60)
-                self.assertIn("actual fixture compiler diagnostic", log.read_text(encoding="utf-8"))
+                expected = ("Command timed out after 60 s; see failed.log" if mode == "timeout"
+                            else "Command failed (7); see failed.log")
+                self.assertEqual(str(failure.exception), expected)
+                payload = log.read_bytes()
+                self.assertLessEqual(len(payload), gate.LOG_LIMIT + 65536)
+                self.assertNotIn(b"\r", payload)
+                self.assertNotIn(token.encode("utf-8"), payload)
+                self.assertIn(b"actual fixture compiler diagnostic", payload)
+                self.assertIn(b"redacted", payload)
+
+    def test_real_logger_bounds_short_and_multibyte_lines_after_crlf_serialization(self):
+        for line in ("\n", "\u2603\n"):
+            with self.subTest(line=line), self.temporary() as temporary:
+                log = Path(temporary) / "unicode.log"
+                def output(arguments, **kwargs):
+                    kwargs["stdout"].write(line * (gate.LOG_LIMIT // len(line.encode("utf-8")) + 1))
+                    return subprocess.CompletedProcess(arguments, 0)
+                with mock.patch.object(subprocess, "run", side_effect=output), self.logger_patches():
+                    text = gate.run(["fixture-clang"], log, cwd=Path(temporary), timeout=60)
+                payload = log.read_bytes()
+                self.assertLessEqual(len(text.encode("utf-8")), gate.LOG_LIMIT)
+                self.assertLessEqual(len(payload), gate.LOG_LIMIT + 65536)
+                self.assertEqual(payload, ("Command: ['fixture-clang']\n\n" + text).encode("utf-8"))
+                self.assertNotIn(b"\r", payload)
+
+    def test_gate_logger_hosted_guard_preserves_existing_log_before_delegation(self):
+        with self.temporary() as temporary:
+            log = Path(temporary) / "existing.log"
+            payload = b"existing redacted diagnostic\r\n"
+            log.write_bytes(payload)
+            with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "false"}):
+                with mock.patch.object(gate, "_run") as delegated:
+                    with self.assertRaisesRegex(RuntimeError, "hosted"):
+                        gate.run(["fixture-clang"], log, cwd=Path(temporary), timeout=60)
+            delegated.assert_not_called()
+            self.assertEqual(log.read_bytes(), payload)
+
+    def test_gate_logger_rejects_genuinely_oversized_bytes_without_truncation(self):
+        for mode in ("canonical", "transport"):
+            with self.subTest(mode=mode), self.temporary() as temporary:
+                log = Path(temporary) / "oversized.log"
+                limit = gate.LOG_LIMIT + 65536
+                payload = b"x" * (limit + 1) if mode == "canonical" else b"\r\n" * (limit + 1)
+                def saved_output(_arguments, target, **_kwargs):
+                    Path(target).write_bytes(payload)
+                    return "fixture output"
+                with mock.patch.object(gate, "_run", side_effect=saved_output):
+                    with self.assertRaisesRegex(RuntimeError, "byte bound"):
+                        gate.run(["fixture-clang"], log, cwd=Path(temporary), timeout=60)
+                self.assertEqual(log.read_bytes(), payload)
 
     def test_owner_header_helper_is_executed_not_reimplemented_in_gate(self):
         # Execute only the short Python orchestration string, with the actual
