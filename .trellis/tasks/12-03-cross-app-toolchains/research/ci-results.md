@@ -342,3 +342,126 @@ source inventory and returned no output. It is a local whitespace check,
 not hosted validation. No local product build, test, syntax check, dependency
 installation or artifact download ran in this continuation. Further executable
 validation remains on GitHub-hosted runners.
+
+## 2026-12-04T08:03:40Z frozen exact-head checkpoint: 5b19352
+
+Scope: only the five assigned PR5 runs for head
+`5b19352cfdbf40656e617a0cd7e5fe498fa4474d`, expected base
+`a3540e61dbeae1032a50574fffcca47fcb857cf6`. Reads ran from `07:57:10Z`
+through `08:03:40Z`. No newer-head run or unrelated run was inspected.
+
+**No concrete failure was observed in the retrieved jobs for this head.**
+Cloud and driver workflows succeeded. Native is pending with no jobs.
+Quality and mobile installers have not completed their native-dependent
+stages. This checkpoint is frozen pending the coordinator's next SHA.
+
+Environment readback: `PI_PROVIDER=newapi`, `PI_MODEL=gpt-6.1-sol`,
+`PI_REASONING_LEVEL=max`. Initial worktree HEAD matched the requested head.
+Both origin URLs were `https://github.com/azurekiln2333/qflistudio-rust.git`.
+The pre-append ledger SHA-256 was
+`d09134153d3f0c14df8bd6aa838a337ca8d934f81601ee565ace6dbb1b312365`.
+Other owners' modified workflows and untracked compile helper sources were
+preserved. This worker appended only this ledger and made no Git writes,
+CI controls, artifact downloads, or local executable validation runs.
+
+### Immutable checkout identity
+
+Cloud policy checkout log, job `144892871179`, reports the full checkout
+`dfa8f7db44bfc1b4ae44d79d9bc9066a45e664b4` at `07:25:48.0021228Z`.
+The GitHub Git commit API independently returned:
+
+- Merge SHA: `dfa8f7db44bfc1b4ae44d79d9bc9066a45e664b4`.
+- Ordered parent 1: `a3540e61dbeae1032a50574fffcca47fcb857cf6`.
+- Ordered parent 2: `5b19352cfdbf40656e617a0cd7e5fe498fa4474d`.
+- Root tree: `0c3294548549653688685a8da938aed8a261edd3`.
+
+These parents equal the assigned base/head in the required order. Read-only
+`git cat-file -p` of the exact head returned the same root tree. Its runtime
+input objects, inventoried with `git ls-tree <exact head>`, are:
+
+| Input | Immutable Git object |
+| --- | --- |
+| native tree | 09d63399beda1f30e0273c5cf0669479e53d83be |
+| scripts tree | 82bf642580b44ab477efc74f75c49d0af7052986 |
+| .github/workflows/native-runtime.yml blob | fd600da271c6d6a4df5fc624c67ab040d43b3251 |
+
+All retrieved source checkout log lines below report that same full merge SHA:
+
+| Workflow / job | Job ID | Full SHA log timestamp (UTC) |
+| --- | --- | --- |
+| Cloud policy | 144892871179 | 07:25:48.0021228Z |
+| Cloud Linux Python | 144892871484 | 07:25:47.5366072Z |
+| Cloud macOS Python | 144892871396 | 07:34:16.8346630Z |
+| Cloud Windows Python | 144892871612 | 07:25:47.6963167Z |
+| Driver bootstrap | 144892866779 | 07:25:47.5056505Z |
+| Installer Linux orchestration | 144892872161 | 07:25:47.5331440Z |
+| Installer Linux application | 144906656510 | 07:56:55.8787768Z |
+
+Native has no checkout yet. Quality checkout log reads and remaining
+installer checkout log reads were not obtained in this bounded window.
+REST run records bind all five runs to the requested head. Cloud, driver,
+native and installer records also returned the assigned base/head PR
+projection. REST projections are mutable metadata, not the original event
+payload. This is verified merge-object and retrieved-checkout evidence,
+not an all-job original-event-payload claim.
+
+### Five assigned workflow states
+
+All five runs are attempt 1, event `pull_request`, created
+`2026-12-04T07:25:36Z`, and report head
+`5b19352cfdbf40656e617a0cd7e5fe498fa4474d`.
+
+| Workflow | Run ID | Last retrieved run status / conclusion | API updated_at (UTC) |
+| --- | --- | --- | --- |
+| Cloud checks | 47289096889 | completed / success | 07:35:25Z |
+| Toolchain driver checks | 47289096917 | completed / success | 07:26:06Z |
+| Native runtime | 47289096974 | pending / null | 07:25:37Z |
+| Application quality | 47289096891 | in_progress / null | 07:25:59Z |
+| App installers | 47289097020 | queued / null | 07:56:43Z |
+
+Run links are
+`https://github.com/azurekiln2333/qflistudio-rust/actions/runs/<run ID>`.
+A queued workflow can already have completed/running jobs; use the job
+readbacks below rather than treating run-level queued as no execution.
+
+Cloud's four jobs all completed successfully: policy `144892871179`, macOS
+Python `144892871396`, Linux Python `144892871484`, Windows Python
+`144892871612`. Driver bootstrap `144892866779` completed successfully.
+Its log records 20 helper tests and a full Rust library result of 32 passed,
+0 failed, 0 ignored, 0 filtered out, bound to `sourceCommit`
+`dfa8f7db44bfc1b4ae44d79d9bc9066a45e664b4`. The emitted result explicitly
+retains `runtimeExecuted=false` and `deviceExecuted=false`.
+
+Native job API returned `total_count: 0`, `jobs: []` again at the final
+`08:03Z` readback. No native build/check success or failure is asserted.
+
+Quality helper job `144893006666` succeeded at `07:26:12Z`.
+Core-bound job `144893007043` remained in progress at step 11,
+`Select exact-input OHOS assets for packaged-manifest tests`, started
+`07:27:33Z`. Formatting, analysis and the full root suite are not recorded
+as completed at this checkpoint. Step metadata alone is not a producer
+selection or event-payload log receipt.
+
+Latest successful installer job inventory was obtained at approximately
+`08:01:02Z`; later failed transport reads do not change its conclusions:
+
+| Job ID | Platform / check | Status / conclusion | Completed (UTC) |
+| --- | --- | --- | --- |
+| 144892871639 | Windows orchestration | completed / success | 07:26:10Z |
+| 144892872133 | macOS orchestration | completed / success | 07:56:43Z |
+| 144892872161 | Linux orchestration | completed / success | 07:26:00Z |
+| 144906656510 | linux/x64 | completed / success | 08:00:24Z |
+| 144906656636 | windows/x64 | completed / success | 08:00:48Z |
+| 144906656614 | macos/arm64 | queued / null | Not completed |
+| 144906656623 | macos/x64 | queued / null | Not completed |
+| 144906656638 | ios/arm64 | queued / null | Not completed |
+| 144906656624 | android/arm64-x64 | in_progress / null | Not completed |
+| 144906656685 | ohos/arm64 | in_progress / null | Not completed |
+
+Android and OHOS installer jobs were executing `Resolve compatible native
+runtime`, started `07:57:21Z` and `07:58:11Z` respectively. No retrieved
+job/step has a failure conclusion at this checkpoint. No old-head failure
+was transferred to this head. Native, complete application quality, remaining
+installers, compile-helper and device acceptance are not closed by these
+partial successes. Repeated GitHub EOF responses are read failures, not
+workflow failures. No monitoring continues after this frozen checkpoint.
