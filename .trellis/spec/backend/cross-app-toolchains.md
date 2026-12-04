@@ -160,6 +160,83 @@ Candidate build, driver receipt, native runtime, hosted action execution,
 Next-UID gate, promotion and signing are separate proofs. Missing gate/uploader/
 verifier pins cannot be replaced by an empty profile or source-review ACK.
 
+## Android shell-UID native diagnostic
+
+### 1. Scope and trigger
+
+Use `scripts/android_toolchain_device.py` for hosted execution of the unchanged
+native C suite on the two reviewed Android x64 profiles. This diagnostic checks
+the native ABI under shell UID 2000. Installed PackageManager and Next UID
+acceptance remain separate gates.
+
+### 2. Signatures
+
+```text
+android_toolchain_device.py resolve --output-dir FRESH [--run-id ID]
+android_toolchain_device.py run --profile api29-x64|x64-16k \
+  --sdk-root SDK --ndk NDK --expected-identity COMMITTED_JSON \
+  --selection SELECTION --downloads DOWNLOADS --work-root FRESH \
+  --output-dir FRESH --serial EXPLICIT_SERIAL
+android_toolchain_device.py cleanup --work-root WORK --output-dir OUTPUT
+```
+
+### 3. Contracts
+
+All executable modes require GitHub-hosted runner identity and `RUNNER_TEMP`.
+Actual run and cleanup require Linux. The committed expected identity binds a
+separate immutable review object, complete image/emulator/platform-tools file
+inventories, exact property/version text and the observed device fingerprint.
+The controller cannot turn its own newly observed bytes into approved pins.
+
+Reuse the selected producer's original hashes for every native/sysroot leaf.
+Use the inspected compiled wrapper hash for that one new executable. Verify
+closed local and remote inventories before and after the suite. The including
+wrapper checks UID/page/SELinux/fixtures and invokes the original C suite in
+the same process. Require actual 4096-byte pages on API 29 and 16384-byte pages
+on the API 35 profile. Accept one terminal NUL in the SELinux context read;
+reject embedded/repeated NUL or whitespace instead of trimming it.
+
+Bind the private adb server, VM and remote process to recorded PID/start/group
+identities. Confirm remote reap/drain, native completion and owned VM/server
+cleanup before setting diagnostic execution flags. Cleanup recovery cannot
+upgrade an earlier failed run or invent the original wait/EOF acknowledgements.
+`nextUidExecuted` and `availability` remain false.
+
+### 4. Validation and error matrix
+
+| Condition | Required outcome |
+| --- | --- |
+| Missing reviewed identity, changed SDK/tool bytes or source/run drift | Reject before native execution |
+| Missing, extra, linked, wrong-mode/owner or changed deployed leaf | Reject against the original frozen inventory |
+| Covering fixture mount has `nodev`, wrong-owner file is unreadable, or actual device node cannot be opened | Fail the complete diagnostic; no skipped fixture pass |
+| Lost adb, timeout, output overflow, reused process identity or uncertain cleanup | Retain failure diagnostics and stop only confirmed owned processes |
+| Suite and all identity/fixture/cleanup checks pass | Record shell-UID diagnostic evidence only |
+
+### 5. Good, base and bad cases
+
+Good: a reviewed installed image and exact producer complete the real suite
+with pre/post inventory equality and confirmed cleanup. Base: portable helper
+tests exercise the source contracts without claiming native execution. Bad:
+accept matching freshly computed hashes of substituted files, remount a
+`nodev` fixture mount or label a cleanup-only retry as successful execution.
+
+### 6. Tests required
+
+Run `python -m unittest discover -s scripts -p test_android_toolchain_device.py -v`
+on the hosted helper matrix. Keep only explicit per-case platform skips.
+Assert postcapture byte drift, exact adb argv, terminal-NUL transport, closed
+remote inventory, real mount-option parsing and lost-transport cleanup.
+Cleanup fixtures must supply the actual `Device` constructor's `tools.adb.path`
+so tests reach the intended transport seam. The real two-profile Android runs,
+readable wrong-owner file, openable character device and cleanup evidence are
+additional acceptance requirements.
+
+### 7. Wrong and correct patterns
+
+Wrong: successful helper tests, mknod metadata or a surviving PID are sufficient
+device proof. Correct: execute the unchanged native suite with usable real
+fixtures, match the original inputs and require both process and stream cleanup.
+
 ## Driver lifecycle and producer boundary
 
 ### 1. Scope and trigger
