@@ -35,7 +35,7 @@ from package_miri_runtime import inspect_elf, is_system_library
 
 PACKAGE = "com.azurekiln.qfli.rust.toolchain"
 PROTOCOL = "qfli-toolchain/1"
-CONTRACT_SHA = "bd9a9e5fd29ed2fbdaef3309efb719ea43fcbfcd"
+CONTRACT_SHA = "67b384e0be946af43796852ceb920f15ee0b5c42"
 ABIS = {"arm64-v8a": "android-arm64", "x86_64": "android-x64"}
 DRIVER = "libqfli_toolchain.so"
 PREFIX = "com.azurekiln.qfli.toolchain."

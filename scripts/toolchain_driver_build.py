@@ -34,7 +34,7 @@ from inspect_rust_catalog_hap import declared_symbols, verify_exported_symbols
 from miri_build_support import RUST_COMMIT, RUST_VERSION, ensure_disjoint_build_root
 from package_miri_runtime import inspect_elf, is_system_library
 
-CONTRACT_SHA = "bd9a9e5fd29ed2fbdaef3309efb719ea43fcbfcd"
+CONTRACT_SHA = "67b384e0be946af43796852ceb920f15ee0b5c42"
 DRIVER_SOURCE = "native/toolchain_driver"
 DRIVER = "libqfli_toolchain.so"
 RECEIPT = "native-driver-build.json"

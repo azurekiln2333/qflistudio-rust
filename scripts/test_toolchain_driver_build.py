@@ -58,8 +58,8 @@ class ReceiptInputTests(unittest.TestCase):
     def temp_root(self):
         return tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"])
 
-    def test_amendment_four_contract_is_the_only_receipt_contract(self):
-        self.assertEqual(driver.CONTRACT_SHA, "bd9a9e5fd29ed2fbdaef3309efb719ea43fcbfcd")
+    def test_amendment_five_contract_is_the_only_receipt_contract(self):
+        self.assertEqual(driver.CONTRACT_SHA, "67b384e0be946af43796852ceb920f15ee0b5c42")
         self.assertEqual(driver.RECEIPT, "native-driver-build.json")
         self.assertEqual(set(driver.ABIS), {"arm64-v8a", "x86_64"})
         self.assertEqual(driver.EXTENSION_SYMBOLS, (
