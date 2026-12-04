@@ -985,6 +985,7 @@ class OrchestrationContracts(unittest.TestCase):
         fixture.entries = {"resources/rawfile/flutter_assets/" + name: data for name, data in assets.items()}
         fixture.entries.update({"libs/arm64-v8a/" + name: data for name, data in libraries.items()})
         fixture.entries.update({"libs/arm64-v8a/libflutter.so": b"engine", "libs/arm64-v8a/libapp.so": b"snapshot",
+                                "resources/rawfile/flutter_assets/fonts/MaterialIcons-Regular.otf": b"tree-shaken-font",
                                 "module.json": json.dumps({"app": source,
                                   "module": {"name": "entry", "type": "entry"}}).encode(),
                                 "pack.info": b'{"preassemble":"independent"}'})
@@ -1018,32 +1019,40 @@ class OrchestrationContracts(unittest.TestCase):
             return fixture.objects[arguments[-1][5:]]
         return "b" * 40
 
-    def test_ohos_release_runs_pinned_assemble_app_inside_unsigned_context_and_retains_both_products(self):
-        for failing_step in (None, "hap", "assembleApp"):
+    def test_ohos_release_uses_identical_flutter_inputs_for_hap_and_app_and_retains_both_products(self):
+        for failing_step in (None, "hap", "app"):
             with self.subTest(failing_step=failing_step), tempfile.TemporaryDirectory() as temporary:
                 fixture = self.ohos_build_fixture(temporary)
                 observed = []
+                environments = []
 
                 def command(arguments, log, **keywords):
                     arguments = list(map(str, arguments))
                     observed.append(arguments)
+                    environments.append(dict(keywords["env"]))
                     self.assertIs(support.read_json(fixture.hvigor_config)["properties"]["enableSignTask"], False)
                     profile = support.read_json(fixture.profile)["app"]
                     self.assertEqual(profile["signingConfigs"], [])
                     self.assertNotIn("signingConfig", profile["products"][0])
                     self.assertNotIn("compileSdkVersion", profile["products"][0])
-                    if "assembleApp" in arguments:
-                        self.assertEqual(arguments, [str(fixture.hvigor), "--mode", "project", "-p", "product=default",
-                                                    "-p", "buildMode=release", "assembleApp", "--no-daemon"])
+                    self.assertEqual(keywords["env"]["PATH"].split(os.pathsep)[0], str(fixture.hvigor.parent))
+                    if arguments[1:3] == ["build", "app"]:
+                        hap_command = observed[-2]
+                        self.assertEqual(hap_command[1:3], ["build", "hap"])
+                        self.assertEqual(arguments, [*hap_command[:2], "app", *hap_command[3:]])
+                        self.assertEqual(environments[-1], environments[-2])
+                        self.assertEqual(arguments, [str(app.flutter(fixture.args)), "build", "app", "--release",
+                                                    "--target", "lib/main.dart", "--no-codesign",
+                                                    "--target-platform", "ohos-arm64"])
                         self.assertTrue(Path(arguments[0]).is_absolute())
-                        self.assertEqual(keywords["cwd"], fixture.root / "ohos")
+                        self.assertEqual(keywords["cwd"], fixture.root)
                         self.assertNotIn("--no-pub", observed[-2])
                         self.assertEqual(fixture.original_hap.read_bytes(), fixture.original_bytes)
                         self.assertEqual(fixture.manifest["ohosOriginalHap"]["sha256"], support.sha256(fixture.original_hap))
                         self.assertFalse(fixture.canonical_hap.exists())
                         self.assertFalse(fixture.products["app"].exists())
                         # PackageHap can overwrite the module output during
-                        # assembleApp. The pre-assembly copy must remain intact.
+                        # Flutter's assembleApp. The pre-assembly copy must remain intact.
                         fixture.products["hap"].write_bytes(fixture.nested_bytes)
                         fixture.products["app"].write_bytes(fixture.app_bytes)
                     if failing_step and failing_step in arguments:
@@ -1065,7 +1074,7 @@ class OrchestrationContracts(unittest.TestCase):
                     self.assertNotIn("ohosBuildProducts", fixture.manifest)
                     self.assertFalse((fixture.args.output / "reports/ohos-build-products.json").exists())
                     self.assertFalse(fixture.canonical_hap.exists())
-                    if failing_step == "assembleApp":
+                    if failing_step == "app":
                         self.assertEqual(fixture.original_hap.read_bytes(), fixture.original_bytes)
                     else:
                         self.assertNotIn("ohosOriginalHap", fixture.manifest)
@@ -1100,6 +1109,26 @@ class OrchestrationContracts(unittest.TestCase):
                     self.assertEqual(provenance["ohosBuildProducts"], record)
                     self.assertEqual(provenance["ohosSdk"], fixture.manifest["ohosSdk"])
                     self.assertEqual(fixture.manifest["intermediates"]["retentionDays"], 1)
+
+    def test_ohos_product_record_rejects_rebuilt_font_payload_after_assembly(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            fixture = self.ohos_build_fixture(temporary)
+            self.freeze_ohos_fixture(fixture)
+            font = "resources/rawfile/flutter_assets/fonts/MaterialIcons-Regular.otf"
+            changed_entries = dict(fixture.nested_entries)
+            changed_entries[font] = b"full-unshaken-font-from-mismatched-build-inputs"
+            changed_hap = self.zip_bytes(changed_entries, compression=zipfile.ZIP_DEFLATED)
+            fixture.products["hap"].write_bytes(changed_hap)
+            fixture.products["app"].write_bytes(self.zip_bytes({
+                "entry-default.hap": changed_hap, "pack.info": json.dumps(fixture.pack_info).encode()}))
+            with patch.object(app, "ROOT", fixture.root), \
+                    patch.object(app, "git_value", side_effect=lambda directory, *args: self.ohos_git_identity(fixture, directory, *args)):
+                with self.assertRaisesRegex(RuntimeError, "payload differs from the frozen original: " + re.escape(font)):
+                    app.record_ohos_products(fixture.args, fixture.manifest)
+            self.assertEqual(fixture.original_hap.read_bytes(), fixture.original_bytes)
+            self.assertFalse(fixture.canonical_hap.exists())
+            self.assertNotIn("ohosBuildProducts", fixture.manifest)
+            self.assertFalse((fixture.args.output / "reports/ohos-build-products.json").exists())
 
     def test_ohos_packaging_inputs_reject_record_identity_path_and_byte_drift(self):
         mutations = ("schema", "source", "source_tuple", "core", "flutter", "sdk", "native",
@@ -1262,14 +1291,25 @@ class OrchestrationContracts(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "unsigned OHOS APP"):
                     app.ohos_product_paths(fixture.root)
 
-    def test_ohos_assemble_rejects_other_sdk_and_missing_pinned_wrapper(self):
+    def test_ohos_assemble_rejects_other_sdk_missing_or_project_wrapper(self):
         with tempfile.TemporaryDirectory() as temporary:
             fixture = self.ohos_build_fixture(temporary)
-            with patch.dict(os.environ, {"HOS_SDK_HOME": str(fixture.root / "other/sdk")}):
+            with patch.object(app, "ROOT", fixture.root), \
+                    patch.dict(os.environ, {"HOS_SDK_HOME": str(fixture.root / "other/sdk")}):
                 with self.assertRaisesRegex(RuntimeError, "Pinned OHOS SDK setup"):
                     app.ohos_assemble_app_command(fixture.args)
+            with patch.object(app, "ROOT", fixture.root), \
+                    patch.dict(os.environ, {"HOS_SDK_HOME": str(fixture.sdk_home)}):
+                for name in ("hvigorw", "hvigorw.bat"):
+                    with self.subTest(project_wrapper=name):
+                        local_wrapper = fixture.root / "ohos" / name
+                        local_wrapper.write_bytes(b"unapproved project wrapper")
+                        with self.assertRaisesRegex(RuntimeError, "override the pinned OHOS SDK"):
+                            app.ohos_assemble_app_command(fixture.args)
+                        local_wrapper.unlink()
             fixture.hvigor.unlink()
-            with patch.dict(os.environ, {"HOS_SDK_HOME": str(fixture.sdk_home)}):
+            with patch.object(app, "ROOT", fixture.root), \
+                    patch.dict(os.environ, {"HOS_SDK_HOME": str(fixture.sdk_home)}):
                 with self.assertRaisesRegex(RuntimeError, "wrapper is missing"):
                     app.ohos_assemble_app_command(fixture.args)
 

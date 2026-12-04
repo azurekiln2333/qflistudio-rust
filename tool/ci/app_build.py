@@ -1189,8 +1189,16 @@ def ohos_assemble_app_command(args):
             and tools.resolve() == tools, "Pinned OHOS SDK setup must precede assembleApp")
     hvigor = tools / "bin" / ("hvigorw.bat" if os.name == "nt" else "hvigorw")
     require(hvigor.is_file() and not hvigor.is_symlink(), "Pinned OHOS SDK Hvigor wrapper is missing")
-    return [hvigor, "--mode", "project", "-p", "product=default", "-p", "buildMode=release",
-            "assembleApp", "--no-daemon"]
+    for name in ("hvigorw", "hvigorw.bat"):
+        local_wrapper = ROOT / "ohos" / name
+        require(not local_wrapper.exists() and not local_wrapper.is_symlink(),
+                "Project Hvigor wrapper would override the pinned OHOS SDK")
+    # The pinned Flutter SDK forwards the complete BuildInfo to assembleApp,
+    # including tree-shaken icons, exact target ABIs and automatic Dart defines.
+    # Calling Hvigor directly without those properties rebuilds different assets.
+    command = release_command(args, {})
+    command[2] = "app"
+    return command
 
 
 @contextmanager
@@ -1279,6 +1287,12 @@ def build_release(args, manifest):
     if TARGETS[args.platform, args.arch]:
         require((manifest.get("nativeRuntime") or {}).get("status") == "verified_and_installed", "Missing verified native runtime")
     env = environment()
+    if args.platform == "ohos":
+        ohos_assemble_app_command(args)
+        # Flutter falls back to PATH when the project has no Hvigor wrapper.
+        # Use the same pinned wrapper for both HAP and APP assembly.
+        hvigor_bin = args.work_root / "harmonyos-sdk/command-line-tools/bin"
+        env["PATH"] = str(hvigor_bin) + os.pathsep + env.get("PATH", "")
     reports = args.output / "reports"
     run([flutter(args), "pub", "get"], reports / "pub-get.log", env=env, timeout=1200)
     shutil.copy2(ROOT / "pubspec.lock", reports / "resolved-pubspec.lock")
@@ -1291,7 +1305,7 @@ def build_release(args, manifest):
     if args.platform == "ohos":
         freeze_ohos_original_hap(args, manifest)
         run(ohos_assemble_app_command(args), reports / "ohos-assemble-app.log",
-            cwd=ROOT / "ohos", env=env, timeout=5400)
+            cwd=ROOT, env=env, timeout=5400)
     final_lock_sha256 = sha256(ROOT / "pubspec.lock")
     require(final_lock_sha256 == resolved_lock_sha256,
             "Flutter build changed pubspec.lock after dependency verification")
