@@ -122,6 +122,57 @@ jobs:
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as output:
               output.write('### Application helper coverage\n\n' + note + '\n')
           PY
+      - name: Prepare JDK 17 for metadata strict JSON vectors
+        if: ${{ !cancelled() && matrix.os == 'ubuntu-24.04' }}
+        uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Java metadata strict JSON production-fence vectors
+        if: ${{ !cancelled() && matrix.os == 'ubuntu-24.04' }}
+        run: |
+          python - <<'PY'
+          import os, re, subprocess, sys, tempfile
+          from pathlib import Path
+          sys.path.insert(0, 'tool/ci')
+          from ci_support import run
+
+          sources = (
+              'android/toolchain-probe/src/main/java/com/azurekiln/qfli/rust/toolchain/probe/StrictExpectationJson.java',
+              'android/toolchain-probe/tests/java/com/azurekiln/qfli/rust/toolchain/probe/StrictExpectationJsonVectors.java',
+          )
+          for name in sources:
+              source = Path(name)
+              if not source.is_file() or source.is_symlink():
+                  raise SystemExit(f'Missing mandatory Java metadata source: {name}')
+              committed = subprocess.check_output(['git', 'show', f'HEAD:{name}'])
+              if source.read_bytes() != committed:
+                  raise SystemExit(f'Java metadata source differs from the commit: {name}')
+          java_home = Path(os.environ['JAVA_HOME'])
+          if not java_home.is_absolute():
+              raise SystemExit('JDK 17 JAVA_HOME must be absolute')
+          javac, java = java_home / 'bin/javac', java_home / 'bin/java'
+          if not javac.is_file() or not java.is_file():
+              raise SystemExit('Explicit JDK 17 compiler and runtime are required')
+          logs = Path(os.environ['RUNNER_TEMP']) / 'qfli-check-results'
+          compiler = run([javac, '-version'], logs / 'metadata-json-javac.log', timeout=30)
+          runtime = run([java, '-version'], logs / 'metadata-json-java.log', timeout=30)
+          if (not re.search(r'(?m)^javac 17(?:[. +]|$)', compiler)
+                  or not re.search(r'(?m)^(?:openjdk|java) version "17(?:[. +"]|$)', runtime)):
+              raise SystemExit('Metadata JSON vectors require an actual JDK 17 compiler and runtime')
+          with tempfile.TemporaryDirectory(prefix='qfli-metadata-json-', dir=os.environ['RUNNER_TEMP']) as classes:
+              run([javac, '--release', '17', '-encoding', 'UTF-8', '-d', classes, *sources],
+                  logs / 'metadata-json-compile.log', timeout=120)
+              output = run([java, '-cp', classes,
+                            'com.azurekiln.qfli.rust.toolchain.probe.StrictExpectationJsonVectors'],
+                           logs / 'metadata-json-vectors.log', timeout=120)
+          markers = re.findall(
+              r'^Strict expectation JSON vectors: [1-9][0-9]* accepted, [1-9][0-9]* rejected; '
+              r'production fence only, PackageManager execution unrun$', output, re.MULTILINE)
+          if len(markers) != 1:
+              raise SystemExit('Mandatory Java strict vectors did not emit one positive completion marker')
+          print(markers[0])
+          PY
       - name: Retain check logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
