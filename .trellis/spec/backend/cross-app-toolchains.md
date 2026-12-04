@@ -205,6 +205,74 @@ Correct: retain the trusted external digest and same-run candidate/gate proof.
 
 ## Hosted regression requirements
 
+### Committed driver source and lock
+
+#### 1. Scope and trigger
+
+Apply this boundary to standalone driver builds and hosted library tests.
+Candidate lock generation remains an explicit preparation operation. Normal PR
+checks test the delivered `native/toolchain_driver/Cargo.lock` directly.
+
+#### 2. Signatures
+
+`capture_driver_source(root)` returns a frozen `DriverSourceIdentity` containing
+the checkout root, commit, crate tree, runtime input objects and sorted file
+records. Each record retains its Git mode/blob, size, SHA-256 and raw bytes.
+`stage_source(root, work, expected=expected)` returns `work/source` after copying
+and verification. `verify_staged_source(root, source, expected)` returns only
+after the checkout and staged tree match that same captured identity.
+
+#### 3. Contracts
+
+Capture once before tool preparation or Cargo execution. Require hosted guards,
+HEAD equal to GITHUB_SHA, exact input objects, a clean source inventory and a
+committed standalone lock whose packages match the reviewed adapter lock.
+Preserve raw bytes and executable modes. Reject extra files and directories,
+including ignored Cargo configuration, links and hardlinks. Scratch must be
+fresh, confined below RUNNER_TEMP and separate from source and build inputs.
+
+Check the same identity before and in `finally` after fetch, test discovery,
+library tests and each ABI build, then again before receipt creation. Never
+replace the expected identity with a new scan of changed inputs. Keep generated
+configuration, Cargo cache and build outputs outside the copied source tree.
+Release builds retain their existing consumer `source_context`, source-record
+and receipt checks. Ordinary fork PR tests retain the separate producer policy.
+
+#### 4. Validation and errors
+
+| Condition | Required result |
+| --- | --- |
+| Missing, uncommitted or changed lock/source | Reject before Cargo |
+| Extra, missing, linked or changed copied input | Reject the stage |
+| HEAD, input objects or GITHUB_SHA change | Reject captured identity |
+| Cargo succeeds or fails after changing source | Reject; create no successful receipt |
+| Committed-lock library tests pass | Library evidence only; runtime/device flags remain false |
+
+#### 5. Cases
+
+Good: one committed crate and lock are copied, checked and tested with isolated
+cache/output directories. Base: unchanged source is still verified after a
+failed Cargo command. Bad: regenerate a candidate lock during normal PR tests,
+or rehash modified scratch bytes and treat them as the original baseline.
+
+#### 6. Required assertions
+
+Hosted helper regressions cover exact inventory and bytes, ignored Cargo config,
+links, modes, copy substitution, source/lock drift and changed Git identities.
+Mock mutations during successful and failed fetch or either ABI build must
+prevent receipt creation and preserve the original expected identity.
+The workflow runs `cargo fetch --locked`, then discovery and the complete
+`cargo test --lib --locked --offline` suite with ignored tests included. Require
+nonempty parser discovery and record both parser and complete library counts,
+committed lock blob/size/hash, source tree and input objects. Actual Android PIE,
+ABI execution, PackageManager and Next-UID acceptance remain separate gates.
+
+#### 7. Wrong and correct patterns
+
+Wrong: copy a crate without checking its destination, or validate only the
+checkout after compiling altered scratch sources. Correct: compare both trees
+to immutable committed bytes before and after every command using one identity.
+
 ### Android C compile gate
 
 #### 1. Scope and trigger
