@@ -1,0 +1,131 @@
+{
+  "schema": 1,
+  "purpose": "acquisition_sources_not_accepted_identity",
+  "sdkRoot": "/home/runner/work/_temp/qfli-android-identity-sdk",
+  "repositories": {
+    "sdk": "https://dl.google.com/android/repository/repository2-3.xml",
+    "images": "https://dl.google.com/android/repository/sys-img/google_apis/sys-img2-3.xml"
+  },
+  "licenses": {
+    "android-sdk-license": {
+      "repositories": ["sdk", "images"],
+      "textSha256": "1f8729233617b193fd619213792ae16a41b95d2bbbf525dfe66998252ba68b16"
+    }
+  },
+  "materializer": {
+    "package": "cmdline-tools;24.0",
+    "bootstrapExecutable": "bootstrap/cmdline-tools/bin/sdkmanager",
+    "installedExecutable": "cmdline-tools/24.0/bin/sdkmanager",
+    "arguments": [
+      "--sdk_root=/home/runner/work/_temp/qfli-android-identity-sdk",
+      "--channel=0",
+      "--install"
+    ],
+    "generatedComponentFiles": ["package.xml"],
+    "missingSha256": "hosted_derived_later_not_publisher_digest",
+    "archiveRootEvidence": "expected_layout_requires_hosted_confirmation",
+    "archiveModeEvidence": "unobserved_requires_hosted_inventory",
+    "javaProvenance": "external_prepared_runtime_not_pinned"
+  },
+  "packages": {
+    "cmdline-tools;24.0": {
+      "repository": "sdk",
+      "revision": "24.0",
+      "channel": 0,
+      "directory": "cmdline-tools/24.0",
+      "license": "android-sdk-license",
+      "dependencies": [],
+      "archive": {
+        "url": "https://dl.google.com/android/repository/commandlinetools-linux-17093898_latest.zip",
+        "size": 172115615,
+        "sha1": "004febf4fc1c08a429c3a8bb9811ce5b48c69652",
+        "publishedSha256": null,
+        "root": "cmdline-tools"
+      }
+    },
+    "emulator": {
+      "repository": "sdk",
+      "revision": "37.3.10",
+      "channel": 0,
+      "directory": "emulator",
+      "license": "android-sdk-license",
+      "dependencies": [],
+      "archive": {
+        "url": "https://dl.google.com/android/repository/emulator-linux_x64-16970787.zip",
+        "size": 350068887,
+        "sha1": "5f7314368fc6c05c937f6991bb4106214dc389e7",
+        "publishedSha256": "a4405349d8a9c52136ab7861e5331dc40e85574bd91cb8889a298a2ff4c52e26",
+        "root": "emulator"
+      }
+    },
+    "platform-tools": {
+      "repository": "sdk",
+      "revision": "37.0.3",
+      "channel": 0,
+      "directory": "platform-tools",
+      "license": "android-sdk-license",
+      "dependencies": [],
+      "archive": {
+        "url": "https://dl.google.com/android/repository/platform-tools_r37.0.3-linux.zip",
+        "size": 9571024,
+        "sha1": "e1579b288a7ae4e9bc28dedec6a154d78b3c04ed",
+        "publishedSha256": null,
+        "root": "platform-tools"
+      }
+    },
+    "system-images;android-29;google_apis;x86_64": {
+      "repository": "images",
+      "revision": "13",
+      "channel": 0,
+      "directory": "system-images/android-29/google_apis/x86_64",
+      "license": "android-sdk-license",
+      "dependencies": [
+        {"package": "emulator", "minRevision": "30.8.2"}
+      ],
+      "archive": {
+        "url": "https://dl.google.com/android/repository/sys-img/google_apis/x86_64-29_r13.zip",
+        "size": 1314706136,
+        "sha1": "50c2953ab13f312ed797a961577ee74a911d087d",
+        "publishedSha256": null,
+        "root": "x86_64"
+      }
+    },
+    "system-images;android-35;google_apis_ps16k;x86_64": {
+      "repository": "images",
+      "revision": "5",
+      "channel": 0,
+      "directory": "system-images/android-35/google_apis_ps16k/x86_64",
+      "license": "android-sdk-license",
+      "dependencies": [
+        {"package": "emulator", "minRevision": "33.1.24"}
+      ],
+      "archive": {
+        "url": "https://dl.google.com/android/repository/sys-img/google_apis/x86_64-ps16k-35_r05.zip",
+        "size": 1696342085,
+        "sha1": "d709cf26b375abecfbbf5803afd20749ddfa2865",
+        "publishedSha256": null,
+        "root": "x86_64"
+      }
+    }
+  },
+  "profiles": {
+    "api29-x64": {
+      "image": "system-images;android-29;google_apis;x86_64",
+      "install": [
+        "cmdline-tools;24.0",
+        "emulator",
+        "platform-tools",
+        "system-images;android-29;google_apis;x86_64"
+      ]
+    },
+    "x64-16k": {
+      "image": "system-images;android-35;google_apis_ps16k;x86_64",
+      "install": [
+        "cmdline-tools;24.0",
+        "emulator",
+        "platform-tools",
+        "system-images;android-35;google_apis_ps16k;x86_64"
+      ]
+    }
+  }
+}
