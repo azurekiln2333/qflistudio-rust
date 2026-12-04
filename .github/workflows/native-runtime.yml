@@ -91,6 +91,29 @@ jobs:
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'ndk;27.0.12077973'
           echo "QFLI_ANDROID_NDK=$ANDROID_HOME/ndk/27.0.12077973" >> "$GITHUB_ENV"
+      - name: Compile Android toolchain ABI probe
+        if: startsWith(matrix.package, 'android-')
+        shell: bash
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          diagnostic="$(mktemp "$RUNNER_TEMP/qfli-android-toolchain-compile.XXXXXX")"
+          status=0
+          python scripts/android_toolchain_gate.py compile \
+            --native-host "${{ matrix.host }}" \
+            --ndk "$QFLI_ANDROID_NDK" \
+            --work-root "$RUNNER_TEMP/qfli-android-abi-compile" \
+            --output-dir build/native-ci/logs/android-toolchain-compile > "$diagnostic" 2>&1 || status=$?
+          capture_status=0
+          python - "$diagnostic" "$status" <<'PY' || capture_status=$?
+          import sys
+          sys.path.insert(0, 'tool/ci')
+          from ci_support import bounded_log, print_untrusted
+          text = bounded_log(sys.argv[1])
+          print_untrusted(text[-12000:])
+          PY
+          if [ "$status" -ne 0 ]; then exit "$status"; fi
+          exit "$capture_status"
       - name: Install verified OpenHarmony SDK
         if: startsWith(matrix.package, 'ohos-')
         shell: bash

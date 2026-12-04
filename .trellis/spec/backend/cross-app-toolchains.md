@@ -205,6 +205,76 @@ Correct: retain the trusted external digest and same-run candidate/gate proof.
 
 ## Hosted regression requirements
 
+### Android C compile gate
+
+#### 1. Scope and trigger
+
+Run the compile-only gate in the existing native-runtime Android matrix after
+NDK installation. Retain ordinary fork PR producer support. Consumer selection
+still rejects fork payloads independently.
+
+#### 2. Signature
+
+The existing native-runtime Android matrix invokes
+`python scripts/android_toolchain_gate.py compile --native-host <target>
+--ndk <pinned-ndk> --work-root <fresh-runner-temp> --output-dir <diagnostics>`
+after NDK installation. Each leg compiles the complete committed
+`toolchain_abi_test.c` with its target's API29 clang. Both arm64 and x64 must
+pass; a fixture or a skipped leg does not establish native compilation.
+
+#### 3. Contracts
+
+Reuse the pinned NDK verification and both-target header assertions. Bind
+source/run/attempt, input Git objects, header/compiler hashes and probe bytes.
+Reject non-PIE output, wrong machine/interpreter, unsafe 16-KiB LOAD or RELRO
+layout, executable stack, and dependencies lacking matching API29 NDK stubs.
+Keep the compiler argv explicit and preserve the verified NDK tool aliases.
+
+Use fresh disjoint scratch and diagnostic directories. Checkout diagnostics
+stay below `build/native-ci/logs`; never admit a runtime payload directory,
+even when the checkout itself is under `RUNNER_TEMP`. Only bounded redacted
+logs and the identity report enter diagnostic uploads. Probe binaries and
+header assertion objects stay in runner scratch. Existing native archives
+and product targets retain their original inventory.
+
+Success means `compiled` / `compile-only`. Reports keep `runtimeExecuted`,
+`deviceExecuted` and `probeExecuted` false. Failures after report creation
+retain their stage and bounded diagnostics, and fail the native job. Earlier
+checkout, identity or directory preflight failures retain the bounded console
+diagnostic from the failed command. Runtime-library layout and actual Android
+execution require separate evidence.
+
+#### 4. Validation and errors
+
+| Condition | Required result |
+| --- | --- |
+| Fork PR with exact producer checkout and input identities | Compile; retain separate consumer rejection |
+| Checkout drift, dirty source or invalid source/run identity | Fail preflight with retained diagnostic |
+| Wrong NDK/header, unsafe ELF or compiler failure | Fail with stage report and bounded logs |
+| Both target compiles pass | Compile evidence only; execution flags stay false |
+
+#### 5. Cases
+
+Good: both target legs compile the same committed C suite using verified NDK
+inputs. Base: each target uses fresh scratch. Bad: bypass source identity to
+admit a fork, substitute a fixture for real clang, or upload the probe as runtime.
+
+#### 6. Required assertions
+
+Cloud checks explicitly require both helper files and run
+`python -m unittest discover -s scripts -p test_android_toolchain_gate.py -v`
+on all three helper operating systems. Preserve pipeline failure and logs.
+Mocked orchestration tests do not replace either real target compilation.
+
+#### 7. Wrong and correct patterns
+
+Wrong: reuse application consumer authorization to reject a native fork build.
+Correct: bind producer checkout and source objects, then let the unchanged
+consumer enforce its own policy. Wrong: claim all preflight failures create a
+helper report. Correct: retain bounded command diagnostics before that report.
+
+### Module input regressions
+
 Cloud checks must explicitly discover the module suite on its Ubuntu, Windows
 and macOS helper matrix:
 
