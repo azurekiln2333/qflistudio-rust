@@ -69,7 +69,8 @@ jobs:
           required = ('test_ci_native_runtime.py', 'test_ci_ohos_sdk.py',
                       'test_build_rustc_host.py', 'test_miri_build_support.py',
                       'test_compiler_provenance_consumers.py',
-                      'test_package_miri_ohos.py', 'test_inspect_rust_catalog_hap.py')
+                      'test_package_miri_ohos.py', 'test_inspect_rust_catalog_hap.py',
+                      'test_android_toolchain_device.py')
           missing = [name for name in required if not Path('scripts', name).is_file()]
           if missing:
               raise SystemExit(f'Missing mandatory native suites: {missing}')
