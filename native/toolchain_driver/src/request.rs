@@ -287,7 +287,11 @@ fn required_string<'a>(fields: &'a BTreeMap<String, Node>, name: &str) -> Result
 fn lower_hex(value: &str, length: usize) -> bool {
     value.len() == length && value.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
+// Amendment 5: fullmatch [A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+
+// after JSON decoding. String::len counts UTF-8 bytes. This named grammar is
+// separate from amendment 4's opaque visible-ASCII IDs.
 fn package_name(value: &str) -> bool {
+    if !(3..=223).contains(&value.len()) { return false; }
     let parts = value.split('.').collect::<Vec<_>>();
     parts.len() >= 2 && parts.iter().all(|part| {
         let mut bytes = part.bytes();
@@ -485,5 +489,191 @@ mod tests {
         let analyze = analyze.replace("\"stdinPresent\":true", "\"stdinPresent\":false");
         assert!(parse_envelope(analyze.as_bytes(), "arm64-v8a").unwrap()
             .validate_semantics(SemanticLimits::default(), 0, &["analyze"]).is_ok());
+    }
+
+    fn request_with_package_json(token: &str) -> String {
+        request("run", "1000", "").replace(
+            r#""packageName":"com.azurekiln.qfli.rust.toolchain""#,
+            &format!(r#""packageName":{token}"#),
+        )
+    }
+
+    fn request_with_package(package: &str) -> String {
+        request_with_package_json(&serde_json::to_string(package).unwrap())
+    }
+
+    #[test]
+    fn a46_accepts_minimum_segments_and_all_frozen_extension_ids() {
+        for package in [
+            "a.b", "A.B0_", "com.Example_tool.V2", "a.class", "a.true",
+            "com.azurekiln.qfli.cpp.toolchain", "com.azurekiln.qfli.dart.toolchain",
+            "com.azurekiln.qfli.go.toolchain", "com.azurekiln.qfli.java.toolchain",
+            "com.azurekiln.qfli.json.toolchain", "com.azurekiln.qfli.script.toolchain",
+            "com.azurekiln.qfli.note.toolchain", "com.azurekiln.qfli.pyflow.toolchain",
+            "com.azurekiln.qfli.rust.toolchain", "com.azurekiln.qfli.sql.toolchain",
+            "com.azurekiln.qfli.web.toolchain",
+        ] {
+            let source = request_with_package(package);
+            let envelope = parse_envelope(source.as_bytes(), "arm64-v8a").unwrap();
+            assert_eq!(envelope.lease().package_name, package);
+            assert!(envelope.validate_semantics(SemanticLimits::default(), 0, &["run"]).is_ok());
+        }
+    }
+
+    #[test]
+    fn a46_bounds_decoded_bytes_without_dns_segment_or_release_record_caps() {
+        for length in [3, 200, 201, 222, 223, 224, 256] {
+            // Either segment may exceed a DNS label's limit. Only the complete
+            // decoded name has a byte ceiling, distinct from release records.
+            for package in [format!("a.{}", "a".repeat(length - 2)),
+                            format!("{}.b", "a".repeat(length - 2))] {
+                assert_eq!(package.len(), length);
+                let source = request_with_package(&package);
+                let result = parse_envelope(source.as_bytes(), "arm64-v8a");
+                if length <= 223 {
+                    assert_eq!(result.unwrap().lease().package_name, package);
+                } else {
+                    assert_eq!(result, Err(PreAcceptError::InvalidLease), "decoded length {length}");
+                }
+            }
+        }
+        let many_segments = vec!["a"; 112].join(".");
+        assert_eq!(many_segments.len(), 223);
+        let source = request_with_package(&many_segments);
+        assert_eq!(parse_envelope(source.as_bytes(), "arm64-v8a").unwrap().lease().package_name,
+                   many_segments);
+    }
+
+    #[test]
+    fn a46_decodes_escapes_before_matching_counting_and_preserving_identity() {
+        for (token, package) in [
+            (r#""a.b""#, "a.b"),
+            (r#""\u0061\u002eb""#, "a.b"),
+            (r#""\u0041\u002eB0\u005f""#, "A.B0_"),
+        ] {
+            let escaped = request_with_package_json(token);
+            let literal = request_with_package(package);
+            let envelope = parse_envelope(escaped.as_bytes(), "arm64-v8a").unwrap();
+            assert_eq!(envelope.lease().package_name, package);
+            assert_eq!(envelope, parse_envelope(literal.as_bytes(), "arm64-v8a").unwrap());
+        }
+        for length in [222, 223, 224] {
+            let package = format!("a.{}", "a".repeat(length - 2));
+            let token = format!("\"{}\"", package.bytes()
+                .map(|byte| format!(r"\u{byte:04x}")).collect::<String>());
+            assert_eq!(token.len(), 2 + 6 * length);
+            let escaped = request_with_package_json(&token);
+            let result = parse_envelope(escaped.as_bytes(), "arm64-v8a");
+            if length <= 223 {
+                let literal = request_with_package(&package);
+                let envelope = result.unwrap();
+                assert_eq!(envelope.lease().package_name, package);
+                assert_eq!(envelope, parse_envelope(literal.as_bytes(), "arm64-v8a").unwrap());
+            } else {
+                assert_eq!(result, Err(PreAcceptError::InvalidLease));
+            }
+        }
+    }
+
+    #[test]
+    fn a46_rejects_invalid_segments_and_nonpackage_opaque_punctuation() {
+        for package in [
+            "", "a", "ab", "android", ".", "..", ".a", ".a.b", "a.", "a.b.", "a..b", "a...b",
+            "1a.b", "_a.b", "$a.b", "a.1b", "a._b", "a.$b", "a.b.1c", "a.b._c",
+            "a.b-c", "a.b+c", "a.b$c", "a/b", "a\\b", "a:b", "a.\"b", "a.b!", "a.b~",
+            "a%2eb", "a.%62", "a.b/c", "a.b\\c", "a.b:c", "a.b\"c",
+        ] {
+            let source = request_with_package(package);
+            assert_eq!(parse_envelope(source.as_bytes(), "arm64-v8a"),
+                       Err(PreAcceptError::InvalidLease), "package {package:?}");
+        }
+    }
+
+    #[test]
+    fn a46_rejects_controls_spaces_and_unicode_over_the_complete_decoded_name() {
+        for byte in (0u8..=b' ').chain(std::iter::once(0x7f)) {
+            let character = char::from(byte);
+            for package in [format!("{character}a.b"), format!("a.{character}b"), format!("a.b{character}")] {
+                let source = request_with_package(&package);
+                assert_eq!(parse_envelope(source.as_bytes(), "arm64-v8a"),
+                           Err(PreAcceptError::InvalidLease), "package {package:?}");
+            }
+        }
+        for package in [
+            "a.b\r\n", "é.b", "a.中", "Ａ.b", "a.Ｂ", "a．b", "e\u{301}.b",
+            "a.\u{2028}b", "a.b\u{2029}", "a.🌍", "a.b\u{a0}", "a.b\u{feff}",
+        ] {
+            let source = request_with_package(package);
+            assert_eq!(parse_envelope(source.as_bytes(), "arm64-v8a"),
+                       Err(PreAcceptError::InvalidLease), "package {package:?}");
+        }
+    }
+
+    #[test]
+    fn a46_rejects_escaped_invalid_characters_and_surrogates_in_the_correct_phase() {
+        for token in [
+            r#""a.b\u0000""#, r#""a.b\u0020""#, r#""a.b\t""#, r#""a.b\r""#,
+            r#""a.b\n""#, r#""a.b\r\n""#, r#""a\u002fb""#, r#""a\/b""#,
+            r#""a\u005cb""#, r#""a\\b""#, r#""a\u003ab""#, r#""a.\u0022b""#,
+            r#""a.b\u007f""#, r#""\u00e9.b""#, r#""a.\u4e2d""#, r#""\uff21.b""#,
+            r#""a\uff0eb""#, r#""a.b\u2028""#, r#""a.b\u2029""#, r#""a.\ud83c\udf0d""#,
+        ] {
+            let source = request_with_package_json(token);
+            assert_eq!(parse_envelope(source.as_bytes(), "arm64-v8a"),
+                       Err(PreAcceptError::InvalidLease), "JSON token {token}");
+        }
+        for token in [r#""a.\ud800""#, r#""a.\udc00""#, r#""a.\ud800b""#] {
+            let source = request_with_package_json(token);
+            assert_eq!(parse_envelope(source.as_bytes(), "arm64-v8a"),
+                       Err(PreAcceptError::InvalidUnicode), "JSON token {token}");
+        }
+    }
+
+    #[test]
+    fn a46_rejects_missing_wrong_type_and_duplicate_package_members_preaccept() {
+        for token in ["null", "1", "true", "false", "[]", "{}", r#"["a.b"]"#, r#"{"value":"a.b"}"#] {
+            let source = request_with_package_json(token);
+            assert_eq!(parse_envelope(source.as_bytes(), "arm64-v8a"),
+                       Err(PreAcceptError::InvalidLease), "JSON token {token}");
+        }
+        let missing = request_with_package("a.b").replace(r#""packageName":"a.b","#, "");
+        assert_eq!(parse_envelope(missing.as_bytes(), "arm64-v8a"), Err(PreAcceptError::InvalidLease));
+        for members in [
+            r#""packageName":"a.b","packageName":"a.B""#,
+            r#""packageName":"a.b","\u0070ackageName":"a.B""#,
+            r#""packageName":"a.b","package\u004eame":"a.b""#,
+        ] {
+            let source = request_with_package("a.b").replace(r#""packageName":"a.b""#, members);
+            assert_eq!(parse_envelope(source.as_bytes(), "arm64-v8a"), Err(PreAcceptError::DuplicateKey));
+        }
+    }
+
+    #[test]
+    fn a46_keeps_different_valid_leases_and_later_semantic_failures_correlatable() {
+        for package in ["a.B", "a.b", "org.example.NotCatalogued", "com.azurekiln.qfli.sql.toolchain"] {
+            let source = request_with_package(package);
+            let envelope = parse_envelope(source.as_bytes(), "arm64-v8a").unwrap();
+            let expected = Lease { package_name: package.into(), long_version_code: "1".into(),
+                abi: "arm64-v8a".into(), manifest_sha256: "a".repeat(64) };
+            // This is the unchanged lease consumed by the accepted writer, not
+            // a lookup of Next's installed identity or an action authorization.
+            assert_eq!(envelope.lease(), &expected);
+            assert_eq!(envelope.session_id(), "0123456789abcdef0123456789abcdef");
+            assert_eq!(envelope.validate_semantics(SemanticLimits::default(), 0, &[]),
+                       Err(SemanticError::UnsupportedAction));
+            for invalid in [source.replace(r#""timeoutMs":1000"#, r#""timeoutMs":1e3"#),
+                            source.replace("src/main.rs", r"src/\u0000.rs")] {
+                let correlated = parse_envelope(invalid.as_bytes(), "arm64-v8a").unwrap();
+                assert_eq!(correlated.lease(), &expected);
+                assert_eq!(correlated.session_id(), envelope.session_id());
+                assert_eq!(correlated.validate_semantics(SemanticLimits::default(), 0, &["run"]),
+                           Err(SemanticError::BadRequest));
+            }
+        }
+        let upper = parse_envelope(request_with_package("a.B").as_bytes(), "arm64-v8a").unwrap();
+        let lower = parse_envelope(request_with_package("a.b").as_bytes(), "arm64-v8a").unwrap();
+        assert_ne!(upper.lease(), lower.lease());
+        let invalid_lease = request_with_package("a._b").replace(r#""action":"run""#, r#""action":"compile""#);
+        assert_eq!(parse_envelope(invalid_lease.as_bytes(), "arm64-v8a"), Err(PreAcceptError::InvalidLease));
     }
 }
