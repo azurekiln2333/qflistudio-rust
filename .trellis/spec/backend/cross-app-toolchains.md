@@ -140,6 +140,84 @@ The controller must parse the instrumentation result and enforce its watchdog.
 Extension runtime, Next UID and availability each require separate execution
 evidence.
 
+## Unsigned Android APK static audit
+
+### Scope and signature
+
+Apply the audit after isolated module assembly and before publishing a diagnostic
+candidate. The caller supplies explicit expected-document and Android-tool
+document digests. The callable is:
+
+```python
+verify_apk(apk, stage, expected_file, expected_sha256,
+           android_tools_file, android_tools_sha256, output_dir, *, root=ROOT)
+```
+
+`stage` is exactly `root/android/toolchain/build/generated/verified-toolchain`.
+It is the generated module tree, distinct from the original native-input stage.
+The output directory must be fresh below `RUNNER_TEMP`; the report basename is
+`toolchain-apk-static-verification.json`. Run only on a GitHub-hosted Linux runner.
+
+### Inputs and result contract
+
+Bind the current source identity and closed source-object inventory to the
+expected document. Bind the module, driver and native-selection receipts,
+manifest/capability digests, version, both ABI inventories and selected producer.
+Reuse the real module projections and native-byte verifier. Verify the prepared
+`aapt2` and `zipalign` paths, executable modes, sizes and hashes against the
+explicit Android-tool document. The candidate recipe selects Build Tools 36.0.0.
+
+Success is `unsigned_candidate_static_verified_not_runtime_accepted`, with
+`signing="unsigned"`. These fields must remain false: `runtimeExecuted`,
+`deviceExecuted`, `nextUidExecuted`, `packageManagerStringTypesVerified` and
+`availability`. Compiled metadata string checks are distinct from installed
+`PackageManager` checks. Final byte inventories must still match after the tools
+finish. The caller must bind the actual saved report as well as the returned
+object before marking its candidate audited.
+
+### Validation and error matrix
+
+| Condition | Required result |
+| --- | --- |
+| Wrong generated root, document digest, source object or receipt | Reject before acceptance |
+| Missing ABI, changed native/asset bytes, DEX, components or permissions | Reject the APK |
+| Scalar metadata, `android:resource`, alias or nondefault string configuration | Reject compiled metadata |
+| Signing block, signature member, undeclared entry, opaque ZIP gap or trailing bytes | Reject the archive |
+| Tool timeout, stream overflow, invalid UTF-8, nonzero exit or unconfirmed process cleanup | Reject tool evidence |
+| Source, APK, stage, input document or prepared tool changes during audit | Reject final result |
+
+Tool parsers consume original strict UTF-8 stdout. Keep stderr separate. Persist
+only independently redacted diagnostics, bounded to 2 MiB per stream. Each tool
+has a 120-second deadline. Do not feed redacted or partial output to the parser.
+
+### Good, base and bad cases
+
+Good: a complete unsigned dual-ABI APK matches the generated module and all
+external digests, then passes actual manifest/resource and 16-KiB alignment
+inspection. Base: seven default string resources retain exact `[]` and `{}`
+text. Bad: the raw extraction stage is passed as generated output, an extra
+archive entry is ignored, or a successful returned dict replaces a missing file.
+
+The only permitted VCS metadata is
+`META-INF/version-control-info.textproto` containing exactly
+`generate_error_reason: NO_SUPPORTED_VCS_FOUND` plus LF. Keep the 46-byte
+payload pinned; do not broaden the `META-INF` allowlist.
+
+### Required hosted assertions
+
+Run `python -m unittest discover -s tool/ci -p test_toolchain_apk.py -v` and
+the existing full helper discovery. Cover source-derived typed AAPT output,
+closed unsigned ZIP inventories, input mutation and bounded original/redacted
+stream separation. Then assemble the real candidate and invoke the prepared
+Build Tools. Authored fixtures and source review do not establish tool execution,
+device execution, Next UID acceptance or promotion.
+
+### Wrong and correct patterns
+
+Wrong: equate compiled string references with installed raw `Bundle.get` String
+values, or mark availability from static audit. Correct: retain static audit
+identity and run the separate installed metadata, native and Next-UID gates.
+
 ## Native ownership and acceptance
 
 The standalone driver dynamically consumes the same selected Miri session ABI
