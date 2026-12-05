@@ -32,7 +32,7 @@ WINDOWS_SYSTEM = {
 def cstring(data, offset, limit=None):
     if offset < 0 or offset >= len(data):
         raise ValueError("Invalid native binary string offset")
-    end = data.find(b"\0", offset, limit)
+    end = data.find(b"\0", offset, len(data) if limit is None else limit)
     if end < 0:
         raise ValueError("Unterminated native binary string")
     return data[offset:end].decode("utf-8")

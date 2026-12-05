@@ -59,10 +59,11 @@ const MAX_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
 /// Only a target whose userspace header was actually read is accepted. The
 /// adapter builds for `aarch64-unknown-linux-ohos` and
 /// `x86_64-unknown-linux-ohos`, both verified, and `armv7-unknown-linux-ohos`
-/// inherits the same verified ARM header. `i686-linux-ohos` has no userspace
-/// `bits/fcntl.h` in this SDK, and every non-OpenHarmony target is unverified,
-/// so both are refused: an unverified constant must stop the session, never
-/// silently weaken it.
+/// inherits the same verified ARM header. Android is separately admitted only
+/// for aarch64/x86_64, using the actual NDK 27.0.12077973 header chain recorded
+/// in the native driver plan. Android ARM64 overrides O_DIRECTORY/O_NOFOLLOW
+/// before including asm-generic/fcntl.h; x86_64 uses the generic values.
+/// Every other host remains refused; no generic Linux layout is inferred.
 ///
 /// OpenHarmony is identified by `target_env`, not by `target_os`. In the pinned
 /// compiler `base::linux_ohos::opts()` sets `env: Env::Ohos` but inherits
@@ -132,32 +133,47 @@ fn fail_closed() -> ! {
 /// One authorized read root, pinned by an open descriptor so a later rename of
 /// the root path cannot redirect a read.
 struct RootHandle {
-    /// Canonical path of the root.
+    /// Path spelling of the root. OHOS canonicalizes legacy roots; Android
+    /// keeps the validated canonical lexical spelling pinned by descriptor.
     path: PathBuf,
-    #[cfg(target_env = "ohos")]
+    #[cfg(any(target_env = "ohos", all(target_os = "android", any(target_arch = "aarch64", target_arch = "x86_64"))))]
     directory: File,
 }
 
 impl RootHandle {
-    fn open(path: &Path) -> io::Result<Self> {
+    /// Descriptor pinning follows the selected Android layout. Only toolchain
+    /// constructors add staged-root owner/mode requirements; legacy ABI-1
+    /// constructor semantics remain unchanged.
+    fn open(path: &Path, require_android_owner: bool) -> io::Result<Self> {
         if !path.is_absolute() {
             return Err(denied("compiler read root must be absolute"));
         }
-        // The root is chosen by the application, never by guest input, so this
-        // single canonicalizing resolve is the only symlink that is followed.
-        let path = path.canonicalize()?;
-        if !path.is_dir() {
-            return Err(denied("compiler read root is not a directory"));
+        #[cfg(not(target_os = "android"))]
+        let _ = require_android_owner;
+        #[cfg(all(target_os = "android", any(target_arch = "aarch64", target_arch = "x86_64")))]
+        {
+            if !require_android_owner {
+                return Err(denied("descriptor-relative traversal is unavailable on this host"));
+            }
+            let path = android_absolute_path(path)?;
+            let directory = descriptor::open_absolute_root(&path)?;
+            validate_android_root(&directory)?;
+            return Ok(Self { path, directory });
         }
         #[cfg(target_env = "ohos")]
         {
+            // Keep legacy OHOS root resolution and open flags unchanged.
+            let path = path.canonicalize()?;
+            if !path.is_dir() {
+                return Err(denied("compiler read root is not a directory"));
+            }
             let directory = OpenOptions::new()
                 .read(true)
                 .custom_flags(O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
                 .open(&path)?;
             Ok(Self { path, directory })
         }
-        #[cfg(not(target_env = "ohos"))]
+        #[cfg(not(any(target_env = "ohos", all(target_os = "android", any(target_arch = "aarch64", target_arch = "x86_64")))))]
         {
             let _ = path;
             Err(denied("descriptor-relative traversal is unavailable on this host"))
@@ -165,7 +181,7 @@ impl RootHandle {
     }
 
     /// Fresh descriptor for the pinned root directory.
-    #[cfg(target_env = "ohos")]
+    #[cfg(any(target_env = "ohos", all(target_os = "android", any(target_arch = "aarch64", target_arch = "x86_64"))))]
     fn clone_directory(&self) -> io::Result<File> {
         self.directory.try_clone()
     }
@@ -185,6 +201,8 @@ pub struct CompilerBoundary {
     /// Separate from `consumed` so recording never contends with accounting.
     failure: Mutex<Option<BoundaryFailure>>,
     reads: AtomicU64,
+    /// Only the additive toolchain constructors may admit Android hosts.
+    allow_android_toolchain: bool,
 }
 
 impl CompilerBoundary {
@@ -209,7 +227,7 @@ impl CompilerBoundary {
     /// only correct choice.
     pub fn for_analysis(source: &str, sysroot: &str) -> Arc<Self> {
         match Path::new(source).parent() {
-            Some(project) => Self::open(project, Path::new(sysroot)),
+            Some(parent) => Self::open(parent, Path::new(sysroot)),
             None => Self::rejected("analysis source path has no parent directory"),
         }
     }
@@ -223,12 +241,36 @@ impl CompilerBoundary {
             consumed: Mutex::new(0),
             failure: Mutex::new(Some(BoundaryFailure::new(reason, None))),
             reads: AtomicU64::new(0),
+            allow_android_toolchain: false,
         })
     }
 
+    /// Toolchain-only explicit roots. Validate the entry through the pinned
+    /// project descriptor before returning a usable boundary. The sysroot is
+    /// never an alternative location for the entry.
+    pub fn for_toolchain(project: &Path, source: &str, sysroot: &str) -> Arc<Self> {
+        if !cfg!(all(target_os = "android", any(target_arch = "aarch64", target_arch = "x86_64"))) {
+            return Self::rejected("toolchain compiler boundary unsupported on this host");
+        }
+        let boundary = Self::open_with_android_policy(project, Path::new(sysroot), true);
+        if boundary.failure().is_none() {
+            if let Err(error) = boundary.validate_entry(Path::new(source)) {
+                boundary.record(annotate(
+                    BoundaryFailure::new("compiler entry is not an owned regular file in the project root", Some(Path::new(source))),
+                    &error,
+                ));
+            }
+        }
+        boundary
+    }
+
     fn open(project: &Path, sysroot: &Path) -> Arc<Self> {
-        let project_root = RootHandle::open(project);
-        let sysroot_root = RootHandle::open(sysroot);
+        Self::open_with_android_policy(project, sysroot, false)
+    }
+
+    fn open_with_android_policy(project: &Path, sysroot: &Path, require_android_owner: bool) -> Arc<Self> {
+        let project_root = RootHandle::open(project, require_android_owner);
+        let sysroot_root = RootHandle::open(sysroot, require_android_owner);
 
         let failure = match (&project_root, &sysroot_root) {
             (Err(error), _) => Some(annotate(
@@ -254,6 +296,7 @@ impl CompilerBoundary {
             consumed: Mutex::new(0),
             failure: Mutex::new(failure),
             reads: AtomicU64::new(0),
+            allow_android_toolchain: require_android_owner,
         })
     }
 
@@ -314,7 +357,7 @@ impl CompilerBoundary {
             self.ensure_refusal(config);
             fail_closed();
         }
-        if !host_supported() {
+        if !host_supported() && !self.allow_android_toolchain {
             self.record(BoundaryFailure::new("compiler boundary unsupported on this host", None));
             self.ensure_refusal(config);
             fail_closed();
@@ -377,8 +420,28 @@ impl CompilerBoundary {
         Err(denied("path is outside the compiler read roots"))
     }
 
+    /// Checks an initial entry using the same pinned, no-follow traversal used
+    /// by subsequent compiler reads.
+    #[cfg(any(target_env = "ohos", all(target_os = "android", any(target_arch = "aarch64", target_arch = "x86_64"))))]
+    fn validate_entry(&self, path: &Path) -> io::Result<()> {
+        #[cfg(all(target_os = "android", any(target_arch = "aarch64", target_arch = "x86_64")))]
+        let path = android_absolute_path(path)?;
+        let path: &Path = path.as_ref();
+        let root = self.project.as_ref().ok_or_else(|| denied("project root is not pinned"))?;
+        let relative = path.strip_prefix(&root.path)
+            .map_err(|_| denied("compiler entry is outside the project root"))?;
+        let relative = normalize(relative)?;
+        self.walk(root, &relative, true)?;
+        Ok(())
+    }
+
+    #[cfg(not(any(target_env = "ohos", all(target_os = "android", any(target_arch = "aarch64", target_arch = "x86_64")))))]
+    fn validate_entry(&self, _path: &Path) -> io::Result<()> {
+        Err(denied("descriptor-relative entry validation is unavailable on this host"))
+    }
+
     /// Reads one authorized file under the per-file and total byte budgets.
-    #[cfg(target_env = "ohos")]
+    #[cfg(any(target_env = "ohos", all(target_os = "android", any(target_arch = "aarch64", target_arch = "x86_64"))))]
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
         let (root, relative) = self
             .locate(path)
@@ -396,31 +459,62 @@ impl CompilerBoundary {
         // At most one byte past the bound proves growth without trusting the
         // metadata length that was observed earlier.
         let mut bytes = Vec::new();
-        file.take(bound + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| self.deny("source file cannot be read", Some(path)))?;
-        if bytes.len() as u64 > bound {
-            return Err(self.deny("source read limit reached", Some(path)));
+        #[cfg(target_env = "ohos")]
+        {
+            file.take(bound + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|_| self.deny("source file cannot be read", Some(path)))?;
+            if bytes.len() as u64 > bound {
+                return Err(self.deny("source read limit reached", Some(path)));
+            }
+            self.charge(bytes.len() as u64)?;
         }
-        self.charge(bytes.len() as u64)?;
+        #[cfg(target_os = "android")]
+        {
+            let mut reader = file.take(bound + 1);
+            let mut chunk = [0u8; 8192];
+            loop {
+                let count = match reader.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(count) => count,
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(_) => return Err(self.deny("source file cannot be read", Some(path))),
+                };
+                // Charge actual streamed bytes, even if growth or a later read
+                // rejects this file. UTF-8 diagnostic retries are fresh reads.
+                self.charge(count as u64)?;
+                if bytes.len() as u64 + count as u64 > bound {
+                    return Err(self.deny("source read limit reached", Some(path)));
+                }
+                bytes.extend_from_slice(&chunk[..count]);
+            }
+        }
         self.reads.fetch_add(1, Ordering::Relaxed);
         Ok(bytes)
     }
 
-    #[cfg(not(target_env = "ohos"))]
+    #[cfg(not(any(target_env = "ohos", all(target_os = "android", any(target_arch = "aarch64", target_arch = "x86_64")))))]
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
         Err(self.deny("descriptor-relative reads are unavailable on this host", Some(path)))
     }
 
-    /// `file_exists` through the same policy, without charging the byte budget
-    /// and without recording a failure when the answer is simply "no".
-    #[cfg(target_env = "ohos")]
+    /// Optional missing-file probes remain ordinary misses. On Android an
+    /// actual policy denial is sticky, even when rustc only probes existence.
+    /// Keep the old OHOS probe/report policy unchanged.
+    #[cfg(any(target_env = "ohos", all(target_os = "android", any(target_arch = "aarch64", target_arch = "x86_64"))))]
     fn exists(&self, path: &Path) -> bool {
-        let Ok((root, relative)) = self.locate(path) else { return false };
-        self.walk(root, &relative, false).is_ok()
+        let (root, relative) = match self.locate(path) {
+            Ok(found) => found,
+            Err(_) => {
+                #[cfg(all(target_os = "android", any(target_arch = "aarch64", target_arch = "x86_64")))]
+                self.deny("path is outside the compiler read roots", Some(path));
+                return false;
+            }
+        };
+        self.walk(root, &relative, cfg!(all(target_os = "android", any(target_arch = "aarch64", target_arch = "x86_64")))).is_ok()
     }
 
-    #[cfg(not(target_env = "ohos"))]
+    #[cfg(not(any(target_env = "ohos", all(target_os = "android", any(target_arch = "aarch64", target_arch = "x86_64")))))]
     fn exists(&self, _path: &Path) -> bool {
         false
     }
@@ -431,7 +525,7 @@ impl CompilerBoundary {
     /// `report` is false for existence probes. A `NotFound` is never recorded:
     /// it is the ordinary answer to "does this optional file exist", not a
     /// boundary violation.
-    #[cfg(target_env = "ohos")]
+    #[cfg(any(target_env = "ohos", all(target_os = "android", any(target_arch = "aarch64", target_arch = "x86_64"))))]
     fn walk(&self, root: &RootHandle, relative: &Path, report: bool) -> io::Result<File> {
         let mut directory = root.clone_directory()?;
         let mut components = relative.components().peekable();
@@ -472,7 +566,7 @@ impl CompilerBoundary {
         denied(reason)
     }
 
-    #[cfg(target_env = "ohos")]
+    #[cfg(any(target_env = "ohos", all(target_os = "android", any(target_arch = "aarch64", target_arch = "x86_64"))))]
     fn open_component_directory(
         &self,
         parent: &File,
@@ -483,7 +577,11 @@ impl CompilerBoundary {
         // `O_DIRECTORY` makes a non-directory fail with ENOTDIR and
         // `O_NOFOLLOW` makes a symlink fail with ELOOP, so a swapped entry is
         // refused by the kernel instead of by a preceding metadata lookup.
-        let directory = descriptor::open(parent, name, O_DIRECTORY | O_NOFOLLOW)
+        #[cfg(target_os = "android")]
+        let open_flags = O_PATH | O_DIRECTORY | O_NOFOLLOW;
+        #[cfg(target_env = "ohos")]
+        let open_flags = O_DIRECTORY | O_NOFOLLOW;
+        let directory = descriptor::open(parent, name, open_flags)
             .map_err(|error| self.classify(report, error, "source path component is not a directory", relative))?;
         // Re-check the opened descriptor. `O_DIRECTORY` is the primary guard;
         // this makes a wrong constant value visible instead of silent.
@@ -496,7 +594,7 @@ impl CompilerBoundary {
         Ok(directory)
     }
 
-    #[cfg(target_env = "ohos")]
+    #[cfg(any(target_env = "ohos", all(target_os = "android", any(target_arch = "aarch64", target_arch = "x86_64"))))]
     fn open_component_file(
         &self,
         parent: &File,
@@ -515,6 +613,10 @@ impl CompilerBoundary {
         // without ever re-deriving a host path.
         if !metadata.is_file() {
             return Err(self.fail(report, "source entry is not a regular file", Some(relative)));
+        }
+        #[cfg(target_os = "android")]
+        if let Err(error) = validate_android_file(&file) {
+            return Err(self.classify(report, error, "source file is not owned by the session UID", relative));
         }
         if metadata.len() > MAX_FILE_BYTES {
             return Err(self.fail(report, "source file exceeds the read limit", Some(relative)));
@@ -554,7 +656,7 @@ fn normalize(relative: &Path) -> io::Result<PathBuf> {
 /// A `/proc/self/fd/N` path is not used: that re-derives a host path and then
 /// reopens it, which is both slower and weaker than an `openat` on the same
 /// descriptor.
-#[cfg(target_env = "ohos")]
+#[cfg(any(target_env = "ohos", all(target_os = "android", any(target_arch = "aarch64", target_arch = "x86_64"))))]
 mod descriptor {
     use std::ffi::{CString, OsStr};
     use std::fs::File;
@@ -562,6 +664,8 @@ mod descriptor {
     use std::os::fd::{AsRawFd, FromRawFd};
     use std::os::raw::{c_char, c_int};
     use std::os::unix::ffi::OsStrExt;
+    #[cfg(target_os = "android")]
+    use std::path::{Component, Path};
 
     // Declared here because this crate depends only on `miri`, so the `libc`
     // crate is unavailable, and `std` exposes `custom_flags` without the values.
@@ -576,14 +680,24 @@ mod descriptor {
     pub(super) const O_NONBLOCK: c_int = 0o4000;
     pub(super) const O_CLOEXEC: c_int = 0o2000000;
 
-    // ARM family: `aarch64-linux-ohos/bits/fcntl.h:10-11` and
-    // `arm-linux-ohos/bits/fcntl.h:10-11`.
-    #[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
+    // NDK 27.0.12077973: aarch64 asm/fcntl.h overrides the generic
+    // O_DIRECTORY/O_NOFOLLOW values. x86_64 includes the generic values.
+    #[cfg(target_os = "android")]
+    pub(super) const O_PATH: c_int = 0o10000000;
+
+    // ARM family: the verified OHOS headers and Android aarch64 override.
+    #[cfg(any(
+        all(target_env = "ohos", any(target_arch = "aarch64", target_arch = "arm")),
+        all(target_os = "android", target_arch = "aarch64"),
+    ))]
     pub(super) const O_DIRECTORY: c_int = 0o40000;
-    #[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
+    #[cfg(any(
+        all(target_env = "ohos", any(target_arch = "aarch64", target_arch = "arm")),
+        all(target_os = "android", target_arch = "aarch64"),
+    ))]
     pub(super) const O_NOFOLLOW: c_int = 0o100000;
 
-    // x86_64: `x86_64-linux-ohos/bits/fcntl.h:10-11`.
+    // x86_64 OHOS bits/fcntl.h and Android asm-generic/fcntl.h.
     #[cfg(target_arch = "x86_64")]
     pub(super) const O_DIRECTORY: c_int = 0o200000;
     #[cfg(target_arch = "x86_64")]
@@ -593,6 +707,40 @@ mod descriptor {
         /// POSIX `openat`. `mode` is variadic and is never supplied because
         /// `O_CREAT` and `O_TMPFILE` are never set.
         fn openat(directory: c_int, path: *const c_char, flags: c_int, ...) -> c_int;
+        #[cfg(target_os = "android")]
+        fn geteuid() -> u32;
+    }
+
+    #[cfg(target_os = "android")]
+    pub(super) fn effective_uid() -> u32 {
+        // SAFETY: geteuid has no preconditions and returns Android's uid_t.
+        unsafe { geteuid() }
+    }
+
+    #[cfg(target_os = "android")]
+    pub(super) fn open_absolute_root(path: &Path) -> io::Result<File> {
+        let slash = CString::new("/").expect("static slash has no NUL");
+        // SAFETY: AT_FDCWD is -100 and the absolute slash path is terminated.
+        // O_PATH permits search-only ancestors without opening them for reads.
+        let root = unsafe {
+            openat(-100, slash.as_ptr(), O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        };
+        if root < 0 { return Err(io::Error::last_os_error()); }
+        // SAFETY: successful openat returns an owned descriptor.
+        let mut directory = unsafe { File::from_raw_fd(root) };
+        for component in path.components().skip(1) {
+            let Component::Normal(name) = component else {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "Android root is not canonical absolute path"));
+            };
+            directory = open(&directory, name, O_PATH | O_DIRECTORY | O_NOFOLLOW)?;
+            if !directory.metadata()?.is_dir() {
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, "Android root ancestor is not a directory"));
+            }
+        }
+        if !directory.metadata()?.is_dir() {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "Android root is not a directory"));
+        }
+        Ok(directory)
     }
 
     pub(super) fn open(parent: &File, name: &OsStr, flags: c_int) -> io::Result<File> {
@@ -619,17 +767,70 @@ mod descriptor {
     }
 }
 
-#[cfg(target_env = "ohos")]
+#[cfg(any(target_env = "ohos", all(target_os = "android", any(target_arch = "aarch64", target_arch = "x86_64"))))]
 use std::ffi::OsStr;
+#[cfg(any(target_env = "ohos", all(target_os = "android", any(target_arch = "aarch64", target_arch = "x86_64"))))]
+use std::fs::File;
 #[cfg(target_env = "ohos")]
-use std::fs::{File, OpenOptions};
-#[cfg(target_env = "ohos")]
+use std::fs::OpenOptions;
+#[cfg(any(target_env = "ohos", all(target_os = "android", any(target_arch = "aarch64", target_arch = "x86_64"))))]
 use std::io::Read;
 #[cfg(target_env = "ohos")]
 use std::os::unix::fs::OpenOptionsExt;
+#[cfg(all(target_os = "android", any(target_arch = "aarch64", target_arch = "x86_64")))]
+use std::os::unix::fs::MetadataExt;
 
 #[cfg(target_env = "ohos")]
-use descriptor::{O_CLOEXEC, O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK};
+use descriptor::O_CLOEXEC;
+#[cfg(any(target_env = "ohos", all(target_os = "android", any(target_arch = "aarch64", target_arch = "x86_64"))))]
+use descriptor::{O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK};
+#[cfg(all(target_os = "android", any(target_arch = "aarch64", target_arch = "x86_64")))]
+use descriptor::O_PATH;
+
+/// Check lexical spelling without resolving links or requiring read/list access
+/// on Android's search-only system ancestors. Compare raw spelling because
+/// Path equality itself normalizes repeated separators and dot components.
+#[cfg(all(target_os = "android", any(target_arch = "aarch64", target_arch = "x86_64")))]
+fn android_absolute_path(path: &Path) -> io::Result<PathBuf> {
+    let text = path.to_str().ok_or_else(|| denied("Android root is not UTF-8"))?;
+    if !path.is_absolute() || text.as_bytes().contains(&0) {
+        return Err(denied("Android root is not absolute"));
+    }
+    let mut lexical = PathBuf::from("/");
+    for component in path.components().skip(1) {
+        match component {
+            Component::Normal(name) => lexical.push(name),
+            _ => return Err(denied("Android root is not a canonical lexical path")),
+        }
+    }
+    if lexical.as_os_str() != path.as_os_str() {
+        return Err(denied("Android root is not a canonical lexical path"));
+    }
+    Ok(lexical)
+}
+
+#[cfg(all(target_os = "android", any(target_arch = "aarch64", target_arch = "x86_64")))]
+fn validate_android_root(directory: &File) -> io::Result<()> {
+    let metadata = directory.metadata()?;
+    if !metadata.is_dir() || metadata.uid() != descriptor::effective_uid()
+        || metadata.mode() & 0o022 != 0
+    {
+        return Err(denied("Android compiler root must be an owned directory without group/other write access"));
+    }
+    Ok(())
+}
+
+#[cfg(all(target_os = "android", any(target_arch = "aarch64", target_arch = "x86_64")))]
+fn validate_android_file(file: &File) -> io::Result<()> {
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.uid() != descriptor::effective_uid() {
+        return Err(denied("Android compiler file must be regular and owned by the session UID"));
+    }
+    if metadata.len() > MAX_FILE_BYTES {
+        return Err(denied("Android compiler file exceeds the read limit"));
+    }
+    Ok(())
+}
 
 /// The `FileLoader` rustc uses for every source read in this session.
 struct Loader {

@@ -17,7 +17,11 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/app-installers.yml'
+      - '.github/workflows/native-runtime.yml'
       - 'tool/ci/**'
+      - 'toolchain/**'
+      - 'native/**'
+      - 'scripts/**'
       - 'lib/**'
       - 'assets/**'
       - 'android/**'
@@ -39,7 +43,7 @@ concurrency:
 
 env:
   # Update this immutable input only through a brain-authorized CORE_REF wave.
-  CORE_REF: 8e031313ffc8d531c5a6b4d131f721f35da04c86
+  CORE_REF: 97cad7ed134f6f9f3f1dae00a1a4a51586b4a524
   PYTHONDONTWRITEBYTECODE: '1'
   PYTHONUNBUFFERED: '1'
 
@@ -261,3 +265,381 @@ jobs:
           if-no-files-found: warn
           compression-level: 0
           retention-days: 1
+
+  android-toolchain-candidate:
+    name: Android toolchain diagnostic candidate
+    needs: helper-checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    defaults:
+      run:
+        shell: bash
+        working-directory: qflistudio-rust
+    env:
+      QFLI_PLATFORM: android
+      QFLI_ARCH: arm64-x64
+      CORE_SDK_CONTRACT: flutter-oh-3.41.10-ohos-1.0.1@adaf911c35c9136a7d18fc424d714c9ec7724e60
+      RUNTIME_RUN_ID: ${{ inputs.runtime_run_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: qflistudio-rust
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Initialize diagnostic inputs and runner-local caches
+        env:
+          CORE_SHA: ${{ inputs.core_sha || env.CORE_REF }}
+          APPROVED_CORE_SHA: ${{ env.CORE_REF }}
+        run: |
+          test "$GITHUB_ACTIONS" = true && test "$RUNNER_ENVIRONMENT" = github-hosted
+          [[ "$CORE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          mkdir -m 700 "$RUNNER_TEMP/qfli-toolchain-android-diagnostics"
+          mkdir "$RUNNER_TEMP/qfli-toolchain-android-diagnostics/preparation"
+          {
+            printf 'CORE_SHA=%s\nAPPROVED_CORE_SHA=%s\n' "$CORE_SHA" "$APPROVED_CORE_SHA"
+            printf 'QFLI_CANDIDATE_DIAGNOSTICS=%s/qfli-toolchain-android-diagnostics\n' "$RUNNER_TEMP"
+            printf 'PUB_CACHE=%s/qfli-toolchain-pub-cache\n' "$RUNNER_TEMP"
+            printf 'GRADLE_USER_HOME=%s/qfli-toolchain-gradle-cache\n' "$RUNNER_TEMP"
+          } >> "$GITHUB_ENV"
+      - name: Initialize Core and SDK preparation report
+        run: |
+          python - <<'PY'
+          import os, sys
+          from pathlib import Path
+          sys.path.insert(0, 'tool/ci')
+          from ci_support import run
+          run([sys.executable, 'tool/ci/app_build.py', 'init'],
+              Path(os.environ['QFLI_CANDIDATE_DIAGNOSTICS']) / 'preparation/init.log', timeout=120)
+          PY
+      - name: Verify approved Core and exact SDK identity
+        id: candidate-preflight
+        run: python tool/ci/app_build.py preflight
+      - name: Check out approved sibling Core
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: azurekiln2333/qflistudio-core
+          ref: ${{ steps.candidate-preflight.outputs.core_sha }}
+          path: qflistudio-core
+          persist-credentials: false
+      - name: Verify Core checkout and package paths
+        run: python tool/ci/app_build.py verify-core
+      - name: Set up Java 17
+        uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Resolve exact dual-ABI native producer
+        id: candidate-runtime
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY'
+          import os, sys
+          from pathlib import Path
+          sys.path.insert(0, 'tool/ci')
+          from app_build import output_value
+          from ci_support import read_json, run
+          diagnostics = Path(os.environ['QFLI_CANDIDATE_DIAGNOSTICS'])
+          selection_dir = diagnostics / 'selection'
+          command = [sys.executable, 'tool/ci/toolchain_android.py', 'resolve', '--output-dir', selection_dir]
+          if os.environ.get('RUNTIME_RUN_ID'):
+              command += ['--run-id', os.environ['RUNTIME_RUN_ID']]
+          run(command, diagnostics / 'preparation/resolve-native.log', timeout=7500)
+          selection = read_json(selection_dir / 'native-runtime-source.json')
+          output_value('run_id', selection['runId'])
+          output_value('artifact_ids', ','.join(str(row['id']) for row in selection['artifacts']))
+          PY
+      - name: Download selected original native runtime archives
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          run-id: ${{ steps.candidate-runtime.outputs.run_id }}
+          github-token: ${{ github.token }}
+          artifact-ids: ${{ steps.candidate-runtime.outputs.artifact_ids }}
+          path: ${{ runner.temp }}/qfli-toolchain-native-downloads
+          merge-multiple: true
+      - name: Prepare pinned Flutter SDK
+        run: python tool/ci/app_build.py setup-flutter
+      - name: Prepare Core canonicalizer dependencies
+        run: |
+          python - <<'PY'
+          import os, sys
+          from pathlib import Path
+          sys.path.insert(0, 'tool/ci')
+          from app_build import git_value
+          from ci_support import run
+          root = Path.cwd()
+          core = root.parent / 'qflistudio-core'
+          protected = ('lib', 'tool/interop', 'vendor', 'pubspec.yaml', 'pubspec.lock')
+          def verify_core_inputs():
+              if (git_value(core, 'rev-parse', 'HEAD') != os.environ['APPROVED_CORE_SHA']
+                      or git_value(core, 'status', '--porcelain=v1', '--untracked-files=all', '--', *protected)):
+                  raise RuntimeError('Core canonicalizer inputs changed during dependency preparation')
+          verify_core_inputs()
+          try:
+              run([Path(os.environ['QFLI_FLUTTER_ROOT']) / 'bin/flutter', 'pub', 'get'],
+                  Path(os.environ['QFLI_CANDIDATE_DIAGNOSTICS']) / 'preparation/core-pub-get.log',
+                  cwd=core, timeout=1200)
+          finally:
+              verify_core_inputs()
+          if not (core / '.dart_tool/package_config.json').is_file():
+              raise RuntimeError('Core dependency preparation did not produce its package configuration')
+          PY
+      - name: Prepare fixed Android packages and tool identities
+        run: |
+          python - <<'PY'
+          import os, re, shutil, sys
+          from pathlib import Path
+          sys.path.insert(0, 'tool/ci')
+          from app_build import publish_environment
+          from ci_support import run, sha256, write_json
+          reports = Path(os.environ['QFLI_CANDIDATE_DIAGNOSTICS']) / 'preparation'
+          sdk = Path(os.environ['ANDROID_HOME']).resolve(strict=True)
+          manager = sdk / 'cmdline-tools/latest/bin/sdkmanager'
+          run([manager, '--install', 'platforms;android-36', 'build-tools;35.0.0', 'build-tools;36.0.0',
+               'ndk;27.0.12077973'],
+              reports / 'android-packages.log', timeout=1800)
+          run([manager, '--version'], reports / 'sdkmanager-version.log', timeout=120)
+          inventory = {}
+          for package in ('platforms/android-36', 'build-tools/35.0.0', 'build-tools/36.0.0', 'ndk/27.0.12077973'):
+              folder = sdk / package
+              for name in ('source.properties', 'package.xml'):
+                  path = folder / name
+                  if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= 1048576:
+                      raise RuntimeError('Missing or oversized Android package metadata: ' + str(path))
+                  target = reports / 'android-package-metadata' / package / name
+                  target.parent.mkdir(parents=True, exist_ok=True)
+                  shutil.copyfile(path, target)
+                  inventory[package + '/' + name] = {'size': path.stat().st_size, 'sha256': sha256(path)}
+          for version in ('35.0.0', '36.0.0'):
+              properties = (sdk / 'build-tools' / version / 'source.properties').read_text(encoding='utf-8')
+              if not re.search(r'(?m)^Pkg.Revision\s*=\s*' + re.escape(version) + r'\s*$', properties):
+                  raise RuntimeError('Prepared Android build-tools revision differs from ' + version)
+          # AGP 8.11.1 uses 35.0.0; the static audit uses its separately selected 36.0.0 tools.
+          build_tools = sdk / 'build-tools/36.0.0'
+          tools = {'schema': 1, 'buildToolsVersion': '36.0.0'}
+          for name in ('aapt2', 'zipalign'):
+              path = build_tools / name
+              if path.is_symlink() or not path.is_file() or not os.access(path, os.X_OK):
+                  raise RuntimeError('Missing regular executable Android tool: ' + name)
+              tools[name] = {'path': str(path), 'size': path.stat().st_size, 'sha256': sha256(path)}
+          tools_file = reports / 'android-tools.json'
+          write_json(tools_file, tools)
+          write_json(reports / 'android-package-inputs.json', {
+              'packages': inventory, 'sdkmanager': {'path': str(manager), 'sha256': sha256(manager)},
+              'toolIdentityScope': 'installed_tool_bytes_not_independent_upstream_authentication'})
+          publish_environment({'ANDROID_SDK_ROOT': sdk, 'QFLI_TOOLCHAIN_NDK': sdk / 'ndk/27.0.12077973',
+                               'QFLI_ANDROID_TOOLS': tools_file, 'QFLI_ANDROID_TOOLS_SHA256': sha256(tools_file)})
+          PY
+      - name: Prepare checksum-pinned Gradle 8.14
+        run: |
+          python - <<'PY'
+          import os, sys, zipfile
+          from pathlib import Path
+          sys.path.insert(0, 'tool/ci')
+          from app_build import publish_environment
+          from ci_support import run, sha256, write_json
+          from package_installer import archive_index
+          work = Path(os.environ['RUNNER_TEMP']) / 'qfli-toolchain-gradle'
+          work.mkdir(mode=0o700)
+          reports = Path(os.environ['QFLI_CANDIDATE_DIAGNOSTICS']) / 'preparation'
+          archive = work / 'gradle-8.14-all.zip'
+          url = 'https://services.gradle.org/distributions/gradle-8.14-all.zip'
+          expected = 'efe9a3d147d948d7528a9887fa35abcf24ca1a43ad06439996490f77569b02d1'
+          run(['curl', '--fail', '--location', '--proto', '=https', '--proto-redir', '=https',
+               '--retry', '3', '--max-time', '900', '--output', archive, url],
+              reports / 'gradle-download.log', timeout=1200)
+          if sha256(archive) != expected:
+              raise RuntimeError('Gradle 8.14 distribution checksum differs')
+          with zipfile.ZipFile(archive) as bundle:
+              entries = archive_index(bundle)
+              if ({name.split('/')[0] for name in entries} != {'gradle-8.14'} or len(entries) > 50000
+                      or sum(item.file_size for item in entries.values()) > 2 * 1024**3):
+                  raise RuntimeError('Gradle distribution root or expanded size differs')
+              bundle.extractall(work)
+          launcher = work / 'gradle-8.14/bin/gradle'
+          launcher.chmod(0o755)
+          write_json(reports / 'gradle-input.json', {
+              'version': '8.14', 'url': url, 'size': archive.stat().st_size,
+              'sha256': expected, 'launcherSha256': sha256(launcher)})
+          publish_environment({'QFLI_TOOLCHAIN_GRADLE': launcher})
+          PY
+      - name: Prepare pinned Rust compiler and both Android targets
+        run: |
+          python - <<'PY'
+          import os, sys
+          from pathlib import Path
+          sys.path.insert(0, 'scripts')
+          sys.path.insert(0, 'tool/ci')
+          from app_build import publish_environment
+          from ci_native_runtime import Runner
+          from ci_support import run
+          temporary = Path(os.environ['RUNNER_TEMP'])
+          reports = Path(os.environ['QFLI_CANDIDATE_DIAGNOSTICS']) / 'preparation'
+          runner = Runner(temporary / 'qfli-toolchain-rust', reports)
+          def bounded_run(name, command, *, env=None, cwd=None):
+              return run(command, runner.logs / (name + '.log'),
+                         env=env or runner.env, cwd=cwd or Path.cwd(), timeout=1200)
+          runner.run = bounded_run
+          toolchain = runner.toolchain('x86_64-unknown-linux-gnu', reference=False)
+          runner.run('android-targets', ['rustup', 'target', 'add', '--toolchain', runner.env['RUSTUP_TOOLCHAIN'],
+                                       'aarch64-linux-android', 'x86_64-linux-android'])
+          runner.run('compiler-identity', [toolchain / 'bin/rustc', '-vV'])
+          publish_environment({'QFLI_TOOLCHAIN_RUST': toolchain, 'LD_LIBRARY_PATH': runner.env['LD_LIBRARY_PATH']})
+          PY
+      - name: Build and statically audit unsigned diagnostic candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY'
+          import os, sys
+          from pathlib import Path
+          sys.path.insert(0, 'tool/ci')
+          from ci_support import run
+          temporary = Path(os.environ['RUNNER_TEMP'])
+          diagnostics = Path(os.environ['QFLI_CANDIDATE_DIAGNOSTICS'])
+          run([sys.executable, 'tool/ci/toolchain_android.py', 'build',
+               '--selection-file', diagnostics / 'selection/native-runtime-source.json',
+               '--runtime-dir', temporary / 'qfli-toolchain-native-downloads',
+               '--core-dir', Path.cwd().parent / 'qflistudio-core',
+               '--dart', Path(os.environ['QFLI_FLUTTER_ROOT']) / 'bin/cache/dart-sdk/bin/dart',
+               '--rust-toolchain', os.environ['QFLI_TOOLCHAIN_RUST'],
+               '--ndk', os.environ['QFLI_TOOLCHAIN_NDK'], '--gradle', os.environ['QFLI_TOOLCHAIN_GRADLE'],
+               '--android-tools', os.environ['QFLI_ANDROID_TOOLS'],
+               '--android-tools-sha256', os.environ['QFLI_ANDROID_TOOLS_SHA256'],
+               '--work-root', temporary / 'qfli-toolchain-candidate-work',
+               '--output-dir', diagnostics / 'candidate'],
+              diagnostics / 'preparation/candidate-build.log', timeout=6500)
+          PY
+      - name: Collect bounded source and failure diagnostics
+        if: always()
+        env:
+          CANDIDATE_JOB_STATUS: ${{ job.status }}
+        run: |
+          python - <<'PY'
+          import os, sys
+          from pathlib import Path
+          sys.path.insert(0, 'tool/ci')
+          sys.path.insert(0, 'android/toolchain')
+          from ci_support import redact, require_hosted_runner, sha256, write_json
+          from prepare_inputs import regular_tree
+          from toolchain_driver_build import no_links, read_bytes
+          require_hosted_runner()
+          temporary = Path(os.environ['RUNNER_TEMP']).resolve()
+          diagnostics = temporary / 'qfli-toolchain-android-diagnostics'
+          destination = temporary / 'qfli-toolchain-candidate-artifact/reports'
+          destination.mkdir(mode=0o700, parents=True)
+          sources = {
+              'preparation': diagnostics / 'preparation',
+              'selection': diagnostics / 'selection',
+              'candidate': diagnostics / 'candidate/reports',
+              'sdk-preparation': Path.cwd() / 'build/app-artifacts/app-installer-android-arm64-x64/reports'}
+          limits = {'.log': 3 * 1024**2, '.json': 64 * 1024**2, '.xml': 1024**2, '.properties': 1024**2}
+          sdk_records = {
+              'flutter-root-pubspec.lock': 1024**2, 'flutter-tools-pubspec.lock': 1024**2,
+              'init-failure.txt': 8 * 1024**2, 'preflight-failure.txt': 8 * 1024**2,
+              'verify-core-failure.txt': 8 * 1024**2, 'setup-flutter-failure.txt': 8 * 1024**2}
+          inventory, failures, total = [], [], 0
+          for label, folder in sources.items():
+              try:
+                  if not no_links(folder).exists():
+                      continue
+                  for relative, path in regular_tree(folder).items():
+                      maximum = limits.get(path.suffix)
+                      if label == 'sdk-preparation' and relative in sdk_records:
+                          maximum = sdk_records[relative]
+                      if maximum is None or len(inventory) >= 512:
+                          raise ValueError('Unexpected diagnostic file or count: ' + relative)
+                      payload = read_bytes(path, min(maximum, 256 * 1024**2 - total))
+                      target = destination / label / relative
+                      target.parent.mkdir(parents=True, exist_ok=True)
+                      target.write_bytes(payload)
+                      total += len(payload)
+                      inventory.append({'path': target.relative_to(destination).as_posix(),
+                                        'size': len(payload), 'sha256': sha256(target)})
+              except (OSError, ValueError, RuntimeError) as error:
+                  failures.append(redact(f'{label}: {error}')[:512])
+          write_json(destination / 'collection.json', {
+              'schema': 1, 'sourceCommit': os.environ['GITHUB_SHA'],
+              'runId': os.environ['GITHUB_RUN_ID'], 'runAttempt': os.environ['GITHUB_RUN_ATTEMPT'],
+              'jobStatusBeforeCollection': os.environ['CANDIDATE_JOB_STATUS'],
+              'purpose': 'unsigned_diagnostic_candidate', 'files': inventory, 'totalBytes': total,
+              'failures': failures,
+              'runtimeExecuted': False, 'deviceExecuted': False,
+              'packageManagerVerified': False, 'nextUidVerified': False, 'available': False})
+          if failures:
+              raise RuntimeError('Diagnostic collection refused an unsafe or oversized input; see collection.json')
+          PY
+      - name: Bind uploaded APK to successful producer and static audit reports
+        run: |
+          python - <<'PY'
+          import os, sys
+          from pathlib import Path
+          sys.path.insert(0, 'tool/ci')
+          from ci_support import read_json, sha256, step_summary, write_json
+          from toolchain_apk import REPORT as AUDIT_REPORT
+          from toolchain_android import REPORT as PRODUCER_REPORT, identity
+          temporary = Path(os.environ['RUNNER_TEMP'])
+          candidate = Path(os.environ['QFLI_CANDIDATE_DIAGNOSTICS']) / 'candidate'
+          artifact = temporary / 'qfli-toolchain-candidate-artifact'
+          reports = artifact / 'reports/candidate'
+          producer = read_json(reports / PRODUCER_REPORT)
+          original_audit, = (candidate / 'reports').rglob(AUDIT_REPORT)
+          audit_path = reports / original_audit.relative_to(candidate / 'reports')
+          audit = read_json(audit_path)
+          sdk_report = Path.cwd() / 'build/app-artifacts/app-installer-android-arm64-x64/manifest.json'
+          locks = read_json(sdk_report)['flutter']['toolingLocks']
+          retained_sdk = artifact / 'reports/sdk-preparation'
+          lock_names = [row['file'] for row in locks]
+          retained_names = {path.name for path in retained_sdk.glob('*.lock')}
+          if (not lock_names or len(set(lock_names)) != len(lock_names) or set(lock_names) != retained_names
+                  or not retained_names <= {'flutter-root-pubspec.lock', 'flutter-tools-pubspec.lock'}):
+              raise RuntimeError('Retained Flutter tooling lock inventory differs from the SDK preparation record')
+          for lock in locks:
+              if sha256(retained_sdk / lock['file']) != lock['sha256']:
+                  raise RuntimeError('Retained Flutter tooling lock differs from the SDK preparation record')
+          apk, = (candidate / 'packages').iterdir()
+          if (apk.is_symlink() or not apk.is_file() or apk.stat().st_size == 0
+                  or apk.name != f"qfli-toolchain-rust-{producer['version']}-android-arm64-x64-unsigned.apk"):
+              raise RuntimeError('Expected exactly one versioned unsigned candidate APK')
+          apk_identity = identity(apk)
+          if (producer['status'] != 'diagnostic_unsigned_candidate_static_verified_not_runtime_accepted'
+                  or producer['apkAudited'] is not True or producer['apk'] != {'path': str(apk), **apk_identity}
+                  or producer['staticAudit'] != {'path': str(original_audit), **identity(audit_path)}
+                  or audit['status'] != 'unsigned_candidate_static_verified_not_runtime_accepted'
+                  or audit['apk'] != apk_identity or audit['signing'] != 'unsigned'
+                  or audit['source'] != producer['source']['source'] or audit['nativeProducer'] != producer['nativeProducer']
+                  or audit['source']['commit'] != os.environ['GITHUB_SHA']
+                  or str(audit['source']['runId']) != os.environ['GITHUB_RUN_ID']
+                  or str(audit['source']['runAttempt']) != os.environ['GITHUB_RUN_ATTEMPT']
+                  or audit['expectedSha256'] != sha256(reports / 'apk-expected.json')
+                  or audit['androidToolsSha256'] != os.environ['QFLI_ANDROID_TOOLS_SHA256']
+                  or any(audit[key] is not False for key in ('runtimeExecuted', 'deviceExecuted', 'nextUidExecuted',
+                                                             'packageManagerStringTypesVerified', 'availability'))
+                  or any(producer[key] is not False for key in ('runtimeExecuted', 'deviceExecuted', 'available'))):
+              raise RuntimeError('Producer and static APK reports do not bind this unsigned diagnostic output')
+          package_dir = artifact / 'packages'
+          package_dir.mkdir()
+          write_json(artifact / 'reports/upload-input.json', {
+              'purpose': 'statically_checked_unsigned_diagnostic_candidate', 'apk': {'name': apk.name, **apk_identity},
+              'source': audit['source'], 'nativeProducer': audit['nativeProducer'],
+              'producerReportSha256': sha256(reports / PRODUCER_REPORT), 'staticAuditReportSha256': sha256(audit_path),
+              'runtimeExecuted': False, 'deviceExecuted': False, 'nextUidExecuted': False,
+              'packageManagerStringTypesVerified': False, 'availability': False})
+          step_summary(f"Unsigned diagnostic `{apk.name}` ({apk_identity['size']} bytes, "
+                       f"SHA-256 `{apk_identity['sha256']}`). Android device and Next UID gates are pending.")
+          (package_dir / apk.name).hardlink_to(apk)
+          PY
+      - name: Retain unsigned candidate and bounded diagnostic reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          # Final qfli-toolchain-rust-android promotion waits for actual Next gates.
+          name: qfli-toolchain-rust-android-diagnostic
+          path: |
+            ${{ runner.temp }}/qfli-toolchain-candidate-artifact/packages/qfli-toolchain-rust-*-android-arm64-x64-unsigned.apk
+            ${{ runner.temp }}/qfli-toolchain-candidate-artifact/reports/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

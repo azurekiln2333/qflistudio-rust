@@ -600,7 +600,83 @@ class OrchestrationContracts(unittest.TestCase):
                     data = app.verify_runtime_payload(fixture.root, fixture.key, fixture.selection)
                 self.assertEqual(data["schemaVersion"], 1 if platform == "ohos" else 2)
 
+    def test_ios_runtime_payload_allows_optional_framework_metadata(self):
+        for include_metadata in (False, True):
+            with self.subTest(include_metadata=include_metadata), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                fixture = self.runtime_fixture(root / "payload", root / "app", "ios")
+                if include_metadata:
+                    for row in fixture.manifest["nativeLibraries"]:
+                        framework = (fixture.native / row["path"]).parent
+                        (framework / "Info.plist").write_bytes(b"fixture framework metadata")
+                        signature = framework / "_CodeSignature/CodeResources"
+                        signature.parent.mkdir()
+                        signature.write_bytes(b"fixture signature resources")
+                with patch.object(app, "ROOT", fixture.source):
+                    app.verify_runtime_payload(fixture.root, fixture.key, fixture.selection)
+
+    def test_current_native_header_is_required_when_selected_native_tree_matches(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fixture = self.runtime_fixture(root / "payload", root / "app", "android")
+            selection = copy.deepcopy(fixture.selection)
+            selection["inputCompatibility"] = {"objects": {"native": "c" * 40}}
+            with patch.object(app, "ROOT", fixture.source), \
+                    patch.object(app, "git_value", return_value="c" * 40):
+                with self.assertRaisesRegex(RuntimeError, "qfli_toolchain.h"):
+                    app.verify_runtime_payload(fixture.root, fixture.key, selection)
+
+    def test_legacy_runtime_header_inventory_remains_exact(self):
+        for producer_has_header in (False, True):
+            with self.subTest(producer_has_header=producer_has_header), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                fixture = self.runtime_fixture(root / "payload", root / "app", "android")
+                (fixture.source / "native/miri_adapter/qfli_toolchain.h").write_bytes(b"current consumer header\n")
+                if producer_has_header:
+                    (fixture.root / "native/include/qfli_toolchain.h").write_bytes(b"unbound producer header\n")
+                with patch.object(app, "ROOT", fixture.source):
+                    if producer_has_header:
+                        with self.assertRaisesRegex(RuntimeError, "outside the verified selected payload"):
+                            app.verify_runtime_payload(fixture.root, fixture.key, fixture.selection)
+                    else:
+                        app.verify_runtime_payload(fixture.root, fixture.key, fixture.selection)
+
+    def test_older_native_tree_keeps_historical_two_header_compatibility(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fixture = self.runtime_fixture(root / "payload", root / "app", "android")
+            (fixture.source / "native/miri_adapter/qfli_toolchain.h").write_bytes(b"new consumer header\n")
+            selection = copy.deepcopy(fixture.selection)
+            selection["inputCompatibility"] = {"objects": {"native": "d" * 40}}
+            with patch.object(app, "ROOT", fixture.source), \
+                    patch.object(app, "git_value", return_value="c" * 40):
+                app.verify_runtime_payload(fixture.root, fixture.key, selection)
+
+    def test_current_native_source_requires_exact_toolchain_header(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fixture = self.runtime_fixture(root / "payload", root / "app", "android")
+            header = b"#define QFLI_TOOLCHAIN_FIXTURE 1\n"
+            source_header = fixture.source / "native/miri_adapter/qfli_toolchain.h"
+            payload_header = fixture.root / "native/include/qfli_toolchain.h"
+            source_header.write_bytes(header)
+            payload_header.write_bytes(header)
+            selection = copy.deepcopy(fixture.selection)
+            selection["inputCompatibility"] = {"objects": {"native": "c" * 40}}
+            with patch.object(app, "ROOT", fixture.source), \
+                    patch.object(app, "git_value", return_value="c" * 40):
+                app.verify_runtime_payload(fixture.root, fixture.key, selection)
+                payload_header.unlink()
+                with self.assertRaisesRegex(RuntimeError, "qfli_toolchain.h"):
+                    app.verify_runtime_payload(fixture.root, fixture.key, selection)
+                for drifted in (b"drifted\n", header.replace(b"\n", b"\r\n"), header.rstrip(b"\n")):
+                    with self.subTest(drifted=drifted):
+                        payload_header.write_bytes(drifted)
+                        with self.assertRaisesRegex(RuntimeError, "qfli_toolchain.h"):
+                            app.verify_runtime_payload(fixture.root, fixture.key, selection)
+
     def test_android_runtime_payload_rejects_unselected_abi_directory(self):
+
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             fixture = self.runtime_fixture(root / "payload", root / "app", "android")

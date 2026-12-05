@@ -1,0 +1,7 @@
+{"file":".trellis/spec/guides/cloud-only-workspace.md","reason":"Hosted-only execution, ownership and preservation"}
+{"file":".trellis/spec/backend/native-runtime.md","reason":"Miri ABI and runtime lifecycle"}
+{"file":".trellis/spec/backend/compiler-build-provenance.md","reason":"Pinned compiler and copied runtime identities"}
+{"file":".trellis/spec/backend/github-app-builds.md","reason":"Producer-byte packaging and publication"}
+{"file":".trellis/tasks/12-02-product-rollout/research/cross-app-amendments2-3.md","reason":"Exact frozen contract and outstanding receipt boundaries"}
+{"file":".trellis/tasks/12-02-product-rollout/research/native-toolchain-boundaries.md","reason":"Source-proven Android and ABI gaps"}
+{"file":".trellis/tasks/12-02-product-rollout/research/toolchain-packaging-integration.md","reason":"Existing product routing and extension seams"}

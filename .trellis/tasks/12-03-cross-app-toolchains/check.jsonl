@@ -1,0 +1,5 @@
+{"file":".trellis/spec/guides/cloud-only-workspace.md","reason":"No local executable checks"}
+{"file":".trellis/spec/backend/native-runtime.md","reason":"Real ABI lifecycle and host read boundaries"}
+{"file":".trellis/spec/backend/github-app-builds.md","reason":"Exact input, package and finalizer provenance"}
+{"file":".trellis/tasks/12-03-cross-app-toolchains/prd.md","reason":"Scope and hosted acceptance"}
+{"file":".trellis/tasks/12-03-cross-app-toolchains/design.md","reason":"Ownership and current dependencies"}

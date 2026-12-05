@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "protocol": "qfli-toolchain/1",
+  "revision": 1,
+  "language": "rust",
+  "languages": ["rust"],
+  "platforms": {
+    "android": {
+      "actions": [],
+      "commands": {},
+      "delivery": "none",
+      "presentation": "caller",
+      "nestedPath": false
+    },
+    "ohos": {
+      "actions": [],
+      "commands": {},
+      "delivery": "none",
+      "presentation": "receiver",
+      "nestedPath": false
+    }
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "id": "cross-app-toolchains",
+  "name": "cross-app-toolchains",
+  "title": "Rust cross-app toolchain extension",
+  "description": "Implement the frozen Rust Android extension and OHOS receiver integration with exact Core and Next receipts and hosted acceptance.",
+  "status": "in_progress",
+  "priority": "P2",
+  "creator": "lichengyu",
+  "assignee": "lichengyu",
+  "createdAt": "2026-12-03",
+  "completedAt": null,
+  "branch": "feat/cross-app-toolchains-20261203",
+  "base_branch": "main",
+  "worktree_path": "E:/MyNewProjects/Temp/qflistudio-rust-cross-app-toolchains-20261203",
+  "parent": null,
+  "children": [],
+  "relatedFiles": [],
+  "notes": "User explicitly authorized starting implementation while rollout PR #4 completes. Keep this worktree and publication separate."
+}

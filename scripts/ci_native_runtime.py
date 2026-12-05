@@ -199,8 +199,18 @@ def collect_package(package_root, host, records, output, commit):
                 raise ValueError(f"Generated native library changed before archive: {library.relative_to(payload)}")
     include = payload / "native/include"
     include.mkdir(parents=True)
-    for name in ("qfli_miri.h", "qfli_debug.h"):
-        shutil.copy2(ROOT / "native/miri_adapter" / name, include / name)
+    header_names = ["qfli_miri.h", "qfli_debug.h"]
+    toolchain_header = ROOT / "native/miri_adapter" / "qfli_toolchain.h"
+    if toolchain_header.is_symlink() or (toolchain_header.exists() and not toolchain_header.is_file()):
+        raise ValueError("Native toolchain header must be a regular source file")
+    if toolchain_header.is_file():
+        header_names.append("qfli_toolchain.h")
+    for name in header_names:
+        source = ROOT / "native/miri_adapter" / name
+        target = include / name
+        shutil.copy2(source, target)
+        if name == "qfli_toolchain.h" and target.read_bytes() != source.read_bytes():
+            raise ValueError("Native toolchain header changed during packaging")
     info = payload / "build-info"
     info.mkdir()
     for name, source in records.items():
