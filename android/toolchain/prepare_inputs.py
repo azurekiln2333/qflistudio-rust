@@ -26,7 +26,7 @@ import xml.etree.ElementTree as ET
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tool/ci"))
 sys.path.insert(0, str(ROOT / "scripts"))
-from ci_support import require_hosted_runner, sha256
+from ci_support import redact, require_hosted_runner, sha256
 from app_build import (
     RUNTIME_INPUTS, git_value, validate_runtime_selection_source,
     verify_runtime_payload,
@@ -264,7 +264,15 @@ def verify_elf(path, abi, kind):
                 require(header[4] == 0 and not pie and not interpreters,
                         "Shared dependency must not be a PIE executable")
             observed = inspect_elf(data)
-    require(observed["soname"] in (None, path.name), "ELF SONAME differs from its installed basename")
+    # Redact complete values before bounding; JSON escaping keeps log controls inert.
+    diagnostic = {}
+    for name, value in (("abi", abi), ("kind", kind), ("installedBasename", path.name),
+                        ("observedSoname", observed["soname"])):
+        value = redact(str(value))
+        diagnostic[name] = value[:128] + ("..." if len(value) > 128 else "")
+    require(observed["soname"] in (None, path.name),
+            "ELF SONAME differs from its installed basename: "
+            + json.dumps(diagnostic, ensure_ascii=True))
     require(all(value in ("$ORIGIN", "${ORIGIN}") for value in observed["rpaths"]),
             "ELF search paths must stay in the installed native directory")
     require(all("/" not in name and "\\" not in name for name in observed["dependencies"]),

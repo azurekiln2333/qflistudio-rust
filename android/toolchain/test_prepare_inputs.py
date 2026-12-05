@@ -397,6 +397,75 @@ class NativeAndAssetTests(unittest.TestCase):
             path.write_bytes(elf_fixture(rpath="$ORIGIN", dependencies=("libc.so",)))
             self.assertEqual(package.verify_elf(path, "x86_64", "pie")["dependencies"], ["libc.so"])
 
+    def test_elf_soname_diagnostic_preserves_absent_matching_and_mismatched_acceptance(self):
+        prefix = "ELF SONAME differs from its installed basename: "
+        with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as folder:
+            for abi in package.ABIS:
+                for kind in ("pie", "shared"):
+                    name = package.DRIVER if kind == "pie" else "librustc_codegen_cranelift-1.98.1.so"
+                    path = Path(folder) / name
+                    with self.subTest(abi=abi, kind=kind):
+                        for soname in (None, name):
+                            raw = elf_fixture(abi, pie=kind == "pie", soname=soname)
+                            path.write_bytes(raw)
+                            self.assertEqual(package.verify_elf(path, abi, kind)["soname"], soname)
+                            self.assertEqual(path.read_bytes(), raw)
+                        raw = elf_fixture(abi, pie=kind == "pie", soname="libdifferent.so")
+                        path.write_bytes(raw)
+                        with self.assertRaisesRegex(RuntimeError, "SONAME") as failure:
+                            package.verify_elf(path, abi, kind)
+                        message = str(failure.exception)
+                        self.assertTrue(message.startswith(prefix))
+                        self.assertEqual(json.loads(message[len(prefix):]), {
+                            "abi": abi, "kind": kind, "installedBasename": name,
+                            "observedSoname": "libdifferent.so",
+                        })
+                        self.assertNotIn(str(Path(folder)), message)
+                        self.assertEqual(path.read_bytes(), raw)
+
+    def test_elf_soname_diagnostic_redacts_before_bounding_and_escapes_untrusted_text(self):
+        prefix = "ELF SONAME differs from its installed basename: "
+        token = "ghp_" + "X" * 36
+        cases = (
+            ("libdifferent.so\r\n::error::fixture\t\x1b[31m\u2028\u202e\"\\", False),
+            ("x" * 120 + " " + token + " " + "x" * 2000, True),
+            ("\U0001f642" * 700, True),
+            ("password=fixture-sensitive-value", False),
+        )
+        with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as folder:
+            path = Path(folder) / ("libfixture-" + token + ".so")
+            for abi in package.ABIS:
+                for index, (soname, truncated) in enumerate(cases):
+                    with self.subTest(abi=abi, case=index):
+                        raw = elf_fixture(abi, pie=False, soname=soname)
+                        path.write_bytes(raw)
+                        with self.assertRaisesRegex(RuntimeError, "SONAME") as failure:
+                            package.verify_elf(path, abi, "shared")
+                        message = str(failure.exception)
+                        self.assertTrue(message.startswith(prefix))
+                        self.assertTrue(message.isascii())
+                        self.assertLessEqual(len(message.encode("utf-8")), 4096)
+                        self.assertFalse(any(ord(value) < 32 or ord(value) == 127 for value in message))
+                        self.assertNotIn("ghp_", message)
+                        self.assertNotIn("fixture-sensitive-value", message)
+                        self.assertNotIn(str(Path(folder)), message)
+                        details = json.loads(message[len(prefix):])
+                        self.assertEqual(set(details), {"abi", "kind", "installedBasename", "observedSoname"})
+                        self.assertEqual((details["abi"], details["kind"]), (abi, "shared"))
+                        self.assertEqual(details["installedBasename"], "libfixture-[token redacted].so")
+                        self.assertTrue(all(len(value) <= 131 for value in details.values()))
+                        if truncated:
+                            self.assertEqual(len(details["observedSoname"]), 131)
+                            self.assertTrue(details["observedSoname"].endswith("..."))
+                        if index == 0:
+                            self.assertIn("\r\n::error::fixture\t", details["observedSoname"])
+                            self.assertIn("\\u202e", message)
+                        if index == 1:
+                            self.assertIn("[token ", details["observedSoname"])
+                        if index == 3:
+                            self.assertEqual(details["observedSoname"], "[sensitive diagnostic line redacted]")
+                        self.assertEqual(path.read_bytes(), raw)
+
     def test_native_inventory_requires_both_abis_and_exact_runtime_bytes(self):
         with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as folder:
             stage = Path(folder)
