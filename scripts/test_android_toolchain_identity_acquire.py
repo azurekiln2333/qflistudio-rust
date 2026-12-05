@@ -33,6 +33,11 @@ LICENSE_TEXT = b"frozen catalog license text"
 LICENSE_PROMPT = b"Accept? (y/N):"
 
 
+def temporary_root(path):
+    """Resolve hosted temporary roots before applying no-link input checks."""
+    return Path(path).resolve()
+
+
 def license_presentation(terms=LICENSE_TEXT, *, header=b"License android-sdk-license:"):
     return header + b"\n-------\n" + terms + b"\n-------\n" + LICENSE_PROMPT
 
@@ -84,7 +89,7 @@ class CatalogHostArchitectureTests(unittest.TestCase):
 
     def test_stable_emulator_catalog_uses_x64_and_keeps_exact_pinned_identity(self):
         with tempfile.TemporaryDirectory() as temporary:
-            result = self.verify(Path(temporary))
+            result = self.verify(temporary_root(temporary))
         self.assertEqual(acquire.EXPECTED_HOST_ARCH["emulator"], "x64")
         self.assertEqual(result["packages"]["emulator"]["archive"], {
             "url": EMULATOR_URL, "size": EMULATOR_SIZE, "sha1": EMULATOR_SHA1,
@@ -93,14 +98,14 @@ class CatalogHostArchitectureTests(unittest.TestCase):
     def test_emulator_host_tag_is_not_x86_64_alias(self):
         with tempfile.TemporaryDirectory() as temporary:
             with self.assertRaisesRegex(RuntimeError, "host-arch"):
-                self.verify(Path(temporary), host_arch="x86_64")
+                self.verify(temporary_root(temporary), host_arch="x86_64")
 
     def test_missing_host_arch_tag_fails_closed(self):
         catalog = emulator_catalog("x64")
         archive_node = catalog.find("./remotePackage/archives/archive")
         archive_node.remove(archive_node.find("host-arch"))
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = temporary_root(temporary)
             catalog_path = root / "repository2-3.xml"
             catalog_path.write_bytes(ET.tostring(catalog, encoding="utf-8"))
             with self.assertRaisesRegex(RuntimeError, "host-arch"):
@@ -115,7 +120,7 @@ class CatalogHostArchitectureTests(unittest.TestCase):
         for mutation in changed:
             with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as temporary:
                 with self.assertRaisesRegex(RuntimeError, "(?i)exact catalog archive"):
-                    self.verify(Path(temporary), **mutation)
+                    self.verify(temporary_root(temporary), **mutation)
 
     def test_image_abi_is_not_an_archive_host_architecture_tag(self):
         self.assertEqual(acquire.EXPECTED_HOST_ARCH, {
@@ -169,7 +174,7 @@ def package_xml(name, revision, **kwargs):
 class StrictCatalogTests(unittest.TestCase):
     def check(self, catalog):
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = temporary_root(temporary)
             path = root / "catalog.xml"
             path.write_bytes(ET.tostring(catalog))
             return acquire.verify_catalog(path, "sdk", recipe(), ["emulator"], root)
@@ -235,7 +240,7 @@ class StrictCatalogTests(unittest.TestCase):
 
     def test_xml_entities_and_duplicate_revision_fields_are_refused(self):
         with tempfile.TemporaryDirectory() as temporary:
-            path = Path(temporary) / "catalog.xml"
+            path = temporary_root(temporary) / "catalog.xml"
             path.write_bytes(b'<!DOCTYPE repository [<!ENTITY x "license">]><repository/>')
             with self.assertRaisesRegex(RuntimeError, "entity/doctype"):
                 acquire.xml_input(path)
@@ -260,7 +265,7 @@ class XmlDeclarationRefusalTests(unittest.TestCase):
         declarations = ('<!DOCTYPE repository [<!ENTITY injected "emulator">]>',
                         '<!DOCTYPE repository SYSTEM "file:///unavailable-external.dtd">')
         with tempfile.TemporaryDirectory() as temporary:
-            path = Path(temporary) / "metadata.xml"
+            path = temporary_root(temporary) / "metadata.xml"
             for codec, declared in encodings:
                 for declaration in declarations:
                     text = ('<?xml version="1.0" encoding="' + declared + '"?>' + declaration
@@ -277,7 +282,7 @@ class XmlDeclarationRefusalTests(unittest.TestCase):
         vectors = (b'<!ENTITY injected "emulator"><repository/>',
                    b'<?xml version="1.0" encoding="not-an-xml-encoding"?><repository/>')
         with tempfile.TemporaryDirectory() as temporary:
-            path = Path(temporary) / "metadata.xml"
+            path = temporary_root(temporary) / "metadata.xml"
             for raw in vectors:
                 path.write_bytes(raw)
                 for reader, invoke in self.readers(path):
@@ -293,7 +298,7 @@ class XmlDeclarationRefusalTests(unittest.TestCase):
                                 ("utf-16-le", "UTF-16"), ("utf-16-be", "UTF-16"),
                                 ("iso-8859-1", "ISO-8859-1")):
             with self.subTest(codec=codec), tempfile.TemporaryDirectory() as temporary:
-                path = Path(temporary) / "metadata.xml"
+                path = temporary_root(temporary) / "metadata.xml"
                 text = '<?xml version="1.0" encoding="' + declared + '"?>' + plain
                 path.write_bytes(text.encode(codec))
                 self.assertEqual(acquire.xml_input(path).tag, "repository")
