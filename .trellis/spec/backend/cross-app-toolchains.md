@@ -604,3 +604,77 @@ Wrong: use `android:resource` for metadata or treat fixture-generated capability
 bytes as the repository source. Correct: reference generated typed strings with
 `android:value` and check the versioned human-maintained source with the actual
 approved Core canonicalizer.
+
+## Android SDK preparation observations
+
+### Scope and trigger
+
+Apply this contract to `scripts/android_toolchain_identity_acquire.py`. It
+materializes the committed SDK selection on hosted Linux x86_64 and records
+observations. It does not boot a VM or produce an accepted device identity.
+
+### Signatures
+
+The callable is `prepare(recipe, profile, java_home, sdk_root, work_root,
+output_dir, *, root=ROOT)`. The CLI takes `prepare --recipe <file> --profile
+<api29-x64|x64-16k> --java-home <directory> --sdk-root <directory> --work-root
+<directory> --output-dir <directory>`. All paths are explicit absolute paths.
+
+### Contracts
+
+Require the committed recipe digest and source objects, clean acquisition
+source trees (`scripts/`, `tool/ci/`, `.github/workflows/`),
+`HEAD == GITHUB_SHA`, complete workflow/run/attempt identity and the hosted
+runner environment. SDK/work/output directories must be new, disjoint and
+under `RUNNER_TEMP`; the SDK path must also match the recipe. Record the
+external prepared Java runtime's bytes and version without treating that
+observation as an approved Java pin.
+
+Verify selected catalog/archive tuples and preserve reference inventories.
+The official SDK manager must generate installed metadata. Reconcile the
+complete SDK snapshot with verified component inventories and manager metadata
+before invoking either version command. Keep this baseline fixed. Use absolute
+emulator/adb executables and the controller's pre-AVD environment, then require
+two equal stdout/stderr observations per tool. Recheck source and SDK around
+each observation.
+
+Write `android-sdk-preparation.json`. Success has
+`status=prepared_observation_only`; `runtimeExecuted`, `abiSuiteExecuted`,
+`identityAccepted`, `deviceExecuted`, `diagnosticExecution`, `nextUidExecuted`
+and `availability` remain false. Bootstrap finalization is a mandatory success
+gate, including when its inventory cannot be read.
+
+### Validation and error matrix
+
+| Condition | Required outcome |
+| --- | --- |
+| Encoded DTD/entity declaration or unsupported XML encoding | Reject before tree parsing |
+| Missing/repeated license frame or changed complete terms | Refuse affirmative acceptance input |
+| Baseline differs from verified component or manager bytes | Reject before version execution |
+| Source/SDK drift or unequal repeated stdout/stderr | Fail observation |
+| Bootstrap drift or final inventory read failure | Persist incomplete status, remove completion marker and raise |
+| Existing failure plus finalization failure | Preserve original failure and record secondary diagnostic |
+| Command overflow or incomplete credential text | Omit overflow prefixes; redact before bounding saved diagnostics |
+
+### Good, base and bad cases
+
+A good preparation compares the complete framed license to the authorized
+catalog terms using the declared whitespace normalization. The base case
+records SDK observations with every acceptance flag false. A bad case accepts
+an authorized substring inside additional terms or adopts a changed SDK tree
+as the new baseline.
+
+### Required assertions
+
+The existing Cloud `scripts/test_*.py` discovery runs the collector regression
+suite. Preserve both-profile complete preparation fixtures, encoding-aware XML
+negatives, license envelope and split-prompt cases, baseline drift, exact tool
+environment/argv, unequal repeated streams, finalization failures and bounded
+redaction tests. Linux supervisor tests remain Linux-only. These tests do not
+establish real acquisition, two-run identity agreement or device execution.
+
+### Wrong and correct patterns
+
+Wrong: truncate raw output before redacting it, or return success before the
+bootstrap finalizer. Correct: redact complete retained diagnostics, omit unsafe
+overflow prefixes, and return only after mandatory finalization succeeds.
